@@ -200,6 +200,7 @@ PropEnum(Player, BakeAOEngine, "Baked AO Engine"s,
 PropEnum(Player, BakeAtlasMaxDimension, "Bake Atlas Maximum Size"s,
    "Maximum dimension of the baked lighting atlas.\n'8192' allows up to twice the baked shadow detail of '4096' at the cost of GPU memory and baking time.\nThe size is clamped down to what the GPU supports and applied the next time lighting is baked."s,
    int, 1, "4096"s, "8192"s);
+PropEnum(Player, DepthPrepass, "Depth Prepass"s, "Render an opaque depth (and optionally shaded normal) prepass before the main scene. Only implemented for the BGFX graphics backend."s, int, 0, "Disabled"s, "Depth"s, "Depth & Shaded Normals"s);
 PropEnum(Player, PFReflection, "Reflection Quality"s,
    "Limit the quality of reflections for better performance.\n'Dynamic' is recommended and will give the best results, but may harm performance.\n'Static Only' has no performance cost (except for VR rendering).\nOther options feature different trade-offs between quality and performance."s,
    int, 5, "Disable Reflections"s, "Balls Only"s, "Static Only"s, "Static & Balls"s, "Static & Unsynced Dynamic"s, "Dynamic"s);

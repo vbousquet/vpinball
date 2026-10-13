@@ -61,6 +61,12 @@ void RendererInspectionModal::Render()
       ImGui::RadioButton("Bake direct-light visibility", &m_passSelection, IF_BAKE_DIRECT_LIGHT);
       ImGui::RadioButton("Bake direct-light assignment", &m_passSelection, IF_BAKE_DIRECT_SLOTS);
 #endif
+      if (m_editor.m_player->m_renderer->IsUsingDepthPrepass())
+      {
+         ImGui::RadioButton("Depth prepass depth", &m_passSelection, IF_DEPTH);
+         if (m_editor.m_player->m_renderer->m_renderDevice->m_depthPrepassNormals)
+            ImGui::RadioButton("Depth prepass normals", &m_passSelection, IF_NORMAL);
+      }
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {
          ImGui::RadioButton(m_editor.m_table->m_vrenderprobe[i]->GetName().c_str(), &m_passSelection, 100 + (int)i);
