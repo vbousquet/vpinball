@@ -286,6 +286,7 @@ void RenderProbe::RenderScreenSpaceTransparency()
    if (!m_renderer->m_renderDevice->ResumePass(renderedPass))
    {
       m_renderer->m_renderDevice->SetRenderTarget(renderedPass->m_name, renderedPass->m_rt, false);
+      m_renderer->m_renderDevice->GetCurrentPass()->m_depthPrepassTarget = renderedPass->m_depthPrepassTarget;
       m_renderer->m_renderDevice->GetCurrentPass()->AddPrecursor(renderedPass);
       renderedPass->MarkInterrupted();
    }
@@ -528,6 +529,7 @@ RenderTarget* RenderProbe::RenderReflectionProbe(const unsigned int renderMask)
    if (!m_renderer->m_renderDevice->ResumePass(previousRT))
    {
       m_renderer->m_renderDevice->SetRenderTarget(previousRT->m_name, previousRT->m_rt);
+      m_renderer->m_renderDevice->GetCurrentPass()->m_depthPrepassTarget = previousRT->m_depthPrepassTarget;
       previousRT->MarkInterrupted();
    }
    m_rendering = false;

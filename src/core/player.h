@@ -62,6 +62,7 @@ enum InfoMode
    IF_AO_ONLY,
    IF_LIGHT_BUFFER_ONLY,
    IF_RENDER_PROBES,
+   IF_DEPTH,
    IF_INVALID
 };
 
@@ -231,7 +232,9 @@ private:
    };
    CreationConfig m_creationConfig;
    bool TryRecordInPlaceRestart(PinTable *table, PlayMode playMode, VROverride vr);
-   void SetupAncillaryOutputs(const PinTable *previousTable);
+   void SetupAncillaryOutputs(const PinTable *previousTable);
+
+
 
 public:
    // Saves the used textures cache: the textures drawn by the player, uploaded at load by the next plays. Called at the end of the
