@@ -763,6 +763,21 @@
 #define IDC_PPW_NEXT                    985
 #define IDC_PPW_COPY                    986
 #define IDC_PPW_GATE_CHECK              987
+#define IDC_MAT_METALLIC                988
+#define IDC_MAT_OCCLUSION               989
+#define IDC_MAT_EMISSION_INTENSITY      990
+#define IDC_MAT_EMISSION_COLOR          991
+#define IDC_STATIC_PBR                  992
+#define IDC_STATIC_MAT_METALLIC         993
+#define IDC_STATIC_MAT_OCCLUSION        994
+#define IDC_STATIC_MAT_EMISSION         995
+#define IDC_STATIC_MAT_EMISSION_INT     996
+#define IDC_STATIC_PBR_TEXT             997
+#define IDC_NORMALMAP_COMBO             998
+#define IDC_ORMMAP_COMBO                999
+#define IDC_EMISSIONMAP_COMBO           1000
+#define IDC_PROBE_INFLUENCE_RANGE       1001
+#define IDC_SHADOW_MODE_COMBO           1002
 #define IDC_LAYBACK_EDIT                1040
 #define IDC_OVERWRITE_PHYSICS_COMBO     1043
 #define IDC_PHYSIC_PROFILE_COMBO 1044
@@ -924,7 +939,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        681
 #define _APS_NEXT_COMMAND_VALUE         4030
-#define _APS_NEXT_CONTROL_VALUE         988
+#define _APS_NEXT_CONTROL_VALUE         1003
 #define _APS_NEXT_SYMED_VALUE           191
 #endif
 #endif
