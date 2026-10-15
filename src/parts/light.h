@@ -17,7 +17,11 @@ class MeshBuffer;
 enum ShadowMode : int // has to be int for loading
 {
    NONE,
-   RAYTRACED_BALL_SHADOWS
+   RAYTRACED_BALL_SHADOWS,
+   // PBR shadow modes (only meaningful for LightType::PBR lights, see m_type)
+   PBR_STATIC_SHADOWS,
+   PBR_STATIC_N_BALL_SHADOWS,
+   PBR_STATIC_N_DYNAMIC_SHADOWS
 };
 
 enum Fader : int
@@ -25,6 +29,13 @@ enum Fader : int
    FADER_NONE,
    FADER_LINEAR,
    FADER_INCANDESCENT
+};
+
+enum class LightType : int // has to be int for loading
+{
+   Classic = 0, // Legacy textured light surface render mode
+   Halo, // Bulb halo render mode
+   PBR // Physically based light source, rendered through the PBR forward light list
 };
 
 class LightData final : public BaseProperty
@@ -38,6 +49,7 @@ public:
    float m_falloff_power;
    float m_intensity;
    float m_intensity_scale; // FIXME this is a transient state (not persisted, and as such, should not be part of the data block)
+   LightType m_type = LightType::Classic; // Light render mode (visibility is m_visible, hidden lights keep their type)
    float m_fadeSpeedUp;
    float m_fadeSpeedDown;
 
@@ -55,7 +67,6 @@ public:
 
    bool m_imageMode; // For default render mode: true = pass through/no lighting, false = use surface material
 
-   bool m_BulbLight; // Bulb halo render mode
    float m_bulbHaloHeight; // height of the halo (may be different from light z pos, for example a GI light rendered at playfield level)
    float m_transmissionScale;
    float m_modulate_vs_add;
@@ -64,7 +75,7 @@ public:
    bool m_staticBulbMesh;
    float m_meshRadius;
 
-   float m_lightRadius; // Radius of the light emitting surface in VP units, used for shadow penumbra and ball reflections
+   float m_lightRadius; // Radius of the light emitting surface in VP units, used for shadow penumbra, ball reflections and PBR area specular
 
    ShadowMode m_shadows = ShadowMode::NONE;
    Fader m_fader = Fader::FADER_LINEAR;
@@ -139,9 +150,13 @@ public:
    float GetLightRadius() const { return max(m_d.m_lightRadius, 0.01f); }
    // Default of new lights and of tables predating the authored light radius
    // TODO expose the light radius to scripts (LightRadius COM property)
-   static float GetDefaultLightRadius(const bool bulb, const float meshRadius) { return bulb ? 0.45f * meshRadius : 10.f; }
-   // The light radius follows the bulb settings while it is their default (not authored)
-   void SetBulb(const bool bulb, const float meshRadius);
+   static float GetDefaultLightRadius(const LightType type, const float meshRadius)
+   {
+      // Halo bulbs: the glass of the bulb mesh (radius 0.44 at scale 1); PBR lights: a #44/#555 bulb; other lights (inserts,...): a small one
+      return type == LightType::Halo ? 0.45f * meshRadius : type == LightType::PBR ? 5.65f : 10.f;
+   }
+   // The light radius follows the light type and bulb mesh settings while it is their default (not authored)
+   void SetType(const LightType type, const float meshRadius);
 
 protected:
    Renderer *m_renderer = nullptr;

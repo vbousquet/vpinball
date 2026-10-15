@@ -44,10 +44,7 @@ void LightVisualsProperty::UpdateLightType(const int mode)
     GetDlgItem(IDC_REFLECT_ENABLED_CHECK).ShowWindow(SW_HIDE);
     GetDlgItem(IDC_DEPTHBIAS_LABEL).ShowWindow(SW_HIDE);
     GetDlgItem(IDC_DEPTH_BIAS).ShowWindow(SW_HIDE);
-    if (mode == 0)
-    {
-    }
-    else if (mode == 1)
+    if (mode == 1)
     {
        GetDlgItem(IDC_IMAGE_LABEL).ShowWindow(SW_SHOWNORMAL);
        m_imageCombo.ShowWindow(SW_SHOWNORMAL);
@@ -56,7 +53,7 @@ void LightVisualsProperty::UpdateLightType(const int mode)
        GetDlgItem(IDC_DEPTH_BIAS).ShowWindow(SW_SHOWNORMAL);
        GetDlgItem(IDC_REFLECT_ENABLED_CHECK).ShowWindow(SW_SHOWNORMAL);
     }
-    else
+    else if (mode == 2)
     {
        GetDlgItem(IDC_HALO_LABEL).ShowWindow(SW_SHOWNORMAL);
        GetDlgItem(IDC_HALO_EDIT).ShowWindow(SW_SHOWNORMAL);
@@ -98,21 +95,9 @@ void LightVisualsProperty::UpdateVisuals(const int dispid/*=-1*/)
 
         if (dispid == IDC_LIGHT_TYPE_COMBO || dispid == -1)
         {
-            if (!light->m_d.m_visible)
-            {
-               m_typeCombo.SetCurSel(0);
-               UpdateLightType(0);
-            }
-            else if (!light->m_d.m_BulbLight)
-            {
-               m_typeCombo.SetCurSel(1);
-               UpdateLightType(1);
-            }
-            else
-            {
-               m_typeCombo.SetCurSel(2);
-               UpdateLightType(2);
-            }
+           const int type = light->m_d.m_visible ? 1 + static_cast<int>(light->m_d.m_type) : 0;
+           m_typeCombo.SetCurSel(type);
+           UpdateLightType(type);
         }
         if (dispid == IDC_DEPTH_BIAS || dispid == -1)
             PropertyDialog::SetFloatTextbox(m_depthBiasEdit, light->m_d.m_depthBias);
@@ -138,7 +123,7 @@ void LightVisualsProperty::UpdateVisuals(const int dispid/*=-1*/)
             PropertyDialog::SetCheckboxState(m_hRelectOnBalls, light->m_d.m_showReflectionOnBall);
         if (dispid == IDC_SHADOWS || dispid == -1)
             PropertyDialog::SetCheckboxState(m_hRaytracedBallShadows, light->m_d.m_shadows == ShadowMode::RAYTRACED_BALL_SHADOWS);
-        if (dispid == IDC_LIGHT_RADIUS || dispid == IDC_SCALE_BULB_MESH || dispid == IDC_LIGHT_TYPE_COMBO || dispid == -1) // Follows the bulb settings (Light::SetBulb)
+        if (dispid == IDC_LIGHT_RADIUS || dispid == IDC_SCALE_BULB_MESH || dispid == IDC_LIGHT_TYPE_COMBO || dispid == -1) // Follows the light type and bulb settings (Light::SetType)
            PropertyDialog::SetFloatTextbox(m_lightRadiusEdit, light->m_d.m_lightRadius);
 
         if (dispid == IDC_POS_X || dispid == -1)
@@ -205,23 +190,10 @@ void LightVisualsProperty::UpdateProperties(const int dispid)
 
             case IDC_LIGHT_TYPE_COMBO:
                 PropertyDialog::StartUndo(light);
-                if (m_typeCombo.GetCurSel() == 0)
-                {
-                   light->m_d.m_visible = false;
-                   UpdateLightType(0);
-                }
-                else if (m_typeCombo.GetCurSel() == 1)
-                {
-                   light->m_d.m_visible = true;
-                   light->SetBulb(false, light->m_d.m_meshRadius);
-                   UpdateLightType(1);
-                }
-                else
-                {
-                   light->m_d.m_visible = true;
-                   light->SetBulb(true, light->m_d.m_meshRadius);
-                   UpdateLightType(2);
-                }
+                light->m_d.m_visible = m_typeCombo.GetCurSel() != 0;
+                if (light->m_d.m_visible)
+                   light->SetType(static_cast<LightType>(m_typeCombo.GetCurSel() - 1), light->m_d.m_meshRadius);
+                UpdateLightType(m_typeCombo.GetCurSel());
                 PropertyDialog::EndUndo(light);
                 break;
             case IDC_DEPTH_BIAS:
@@ -252,7 +224,7 @@ void LightVisualsProperty::UpdateProperties(const int dispid)
                 if (const float meshRadius = PropertyDialog::GetFloatTextbox(m_scaleMeshEdit); meshRadius != light->m_d.m_meshRadius)
                 {
                    PropertyDialog::StartUndo(light);
-                   light->SetBulb(light->m_d.m_BulbLight, meshRadius);
+                   light->SetType(light->m_d.m_type, meshRadius);
                    PropertyDialog::EndUndo(light);
                 }
                 break;
@@ -401,6 +373,7 @@ BOOL LightVisualsProperty::OnInitDialog()
     m_typeCombo.AddString("Hidden");
     m_typeCombo.AddString("Classic");
     m_typeCombo.AddString("Halo");
+    m_typeCombo.AddString("PBR");
     m_resizer.AddChild(m_typeCombo, CResizer::topleft, RD_STRETCH_WIDTH);
     m_resizer.AddChild(GetDlgItem(IDC_HALO_LABEL), CResizer::topleft, 0);
     m_haloHeightEdit.AttachItem(IDC_HALO_EDIT);

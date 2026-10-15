@@ -9,12 +9,16 @@
 #include "math/Mesh.h"
 #include "math/MeshUtils.h"
 #include "parts/flipper.h"
+#include "parts/gate.h"
+#include "parts/kicker.h"
 #include "parts/light.h"
 #include "parts/Material.h"
 #include "parts/PartGroup.h"
 #include "parts/pintable.h"
 #include "parts/Sound.h"
+#include "parts/spinner.h"
 #include "parts/surface.h"
+#include "parts/trigger.h"
 #include "renderer/RenderProbe.h"
 #include "utils/fileio.h"
 #include "utils/BiffReader.h"
@@ -674,6 +678,39 @@ TEST_CASE("VPZ pack save/load round-trip")
    // Add a render probe and a sound so that the pack layout holds them (default tables have none)
    RenderProbe *const probe = table->NewRenderProbe();
    probe->SetName("test_probe");
+   probe->SetInfluenceRange(250.f); // Non default (100) so the serialized value is meaningful
+   // A surface and a spinner with normal/ORM/emission maps (PBR fields must survive the pack format)
+   Surface *const surfPart = static_cast<Surface *>(EditableRegistry::CreateAndInit(eItemSurface, table, 100.f, 100.f));
+   surfPart->SetName("test_surface");
+   surfPart->m_d.m_szNormalMap = "normal.png";
+   surfPart->m_d.m_szORMMap = "orm.png";
+   surfPart->m_d.m_szEmissionMap = "emis.png";
+   Spinner *const spinPart = static_cast<Spinner *>(EditableRegistry::CreateAndInit(eItemSpinner, table, 200.f, 200.f));
+   spinPart->SetName("test_spinner");
+   spinPart->m_d.m_szNormalMap = "normal.png";
+   spinPart->m_d.m_szORMMap = "orm.png";
+   spinPart->m_d.m_szEmissionMap = "emis.png";
+   // Gates, triggers and kickers also persist their PBR map slots
+   Gate *const gatePart = static_cast<Gate *>(EditableRegistry::CreateAndInit(eItemGate, table, 300.f, 100.f));
+   gatePart->SetName("test_gate");
+   gatePart->m_d.m_szNormalMap = "normal.png";
+   gatePart->m_d.m_szORMMap = "orm.png";
+   gatePart->m_d.m_szEmissionMap = "emis.png";
+   Trigger *const trigPart = static_cast<Trigger *>(EditableRegistry::CreateAndInit(eItemTrigger, table, 400.f, 100.f));
+   trigPart->SetName("test_trigger");
+   trigPart->m_d.m_szNormalMap = "normal.png";
+   trigPart->m_d.m_szORMMap = "orm.png";
+   trigPart->m_d.m_szEmissionMap = "emis.png";
+   Kicker *const kickPart = static_cast<Kicker *>(EditableRegistry::CreateAndInit(eItemKicker, table, 500.f, 100.f));
+   kickPart->SetName("test_kicker");
+   kickPart->m_d.m_szNormalMap = "normal.png";
+   kickPart->m_d.m_szORMMap = "orm.png";
+   kickPart->m_d.m_szEmissionMap = "emis.png";
+   table->AddPart(surfPart);
+   table->AddPart(spinPart);
+   table->AddPart(gatePart);
+   table->AddPart(trigPart);
+   table->AddPart(kickPart);
    vector<uint8_t> soundData = { 'I', 'D', '3', 0 };
    VPX::Sound *const sound = new VPX::Sound("test_sound", "imported.mp3"s, soundData);
    sound->SetFrontRearFade(-75); // -100 is full rear, +100 is full front
@@ -733,6 +770,15 @@ TEST_CASE("VPZ pack save/load round-trip")
       CHECK(!probeDoc.contains("name"));
       CHECK(probeDoc["$type"].get<string>() == "renderprobe");
       CHECK(probeDoc.begin().key() == "$type");
+      CHECK(probeDoc["influence_range"].get<float>() == doctest::Approx(250.f));
+      // PBR texture maps on surface/spinner parts must be written to the pack
+      for (const char *partName : { "test_surface", "test_spinner" })
+      {
+         const nlohmann::ordered_json partDoc = nlohmann::ordered_json::parse(std::ifstream(packPath / "parts" / (partName + ".json"s)));
+         CHECK(partDoc["normal_map"].get<string>() == "normal.png"s);
+         CHECK(partDoc["orm_map"].get<string>() == "orm.png"s);
+         CHECK(partDoc["emission_map"].get<string>() == "emis.png"s);
+      }
       // Sounds: offsets follow the same naming order as left_right (-1 rear, +1 front)
       const nlohmann::ordered_json soundDoc = nlohmann::ordered_json::parse(std::ifstream(packPath / "sounds" / "test_sound.json"));
       CHECK(soundDoc.begin().key() == "$type");
@@ -773,6 +819,42 @@ TEST_CASE("VPZ pack save/load round-trip")
       REQUIRE(SUCCEEDED(reloaded->LoadGameFromFilename(packPath, loadFeedback)));
       CHECK(loadFeedback.m_isMonotonic);
       CheckSameTableContent(table, reloaded);
+      const auto loadedProbe = std::ranges::find_if(reloaded->m_vrenderprobe, [](const RenderProbe *p) { return p->GetName() == "test_probe"s; });
+      REQUIRE(loadedProbe != reloaded->m_vrenderprobe.end());
+      CHECK((*loadedProbe)->GetInfluenceRange() == doctest::Approx(250.f));
+      for (IEditable *part : reloaded->GetParts())
+      {
+         if (part->GetItemType() == eItemSurface && part->GetName() == "test_surface"s)
+         {
+            CHECK(static_cast<Surface *>(part)->m_d.m_szNormalMap == "normal.png"s);
+            CHECK(static_cast<Surface *>(part)->m_d.m_szORMMap == "orm.png"s);
+            CHECK(static_cast<Surface *>(part)->m_d.m_szEmissionMap == "emis.png"s);
+         }
+         if (part->GetItemType() == eItemSpinner && part->GetName() == "test_spinner"s)
+         {
+            CHECK(static_cast<Spinner *>(part)->m_d.m_szNormalMap == "normal.png"s);
+            CHECK(static_cast<Spinner *>(part)->m_d.m_szORMMap == "orm.png"s);
+            CHECK(static_cast<Spinner *>(part)->m_d.m_szEmissionMap == "emis.png"s);
+         }
+         if (part->GetItemType() == eItemGate && part->GetName() == "test_gate"s)
+         {
+            CHECK(static_cast<Gate *>(part)->m_d.m_szNormalMap == "normal.png"s);
+            CHECK(static_cast<Gate *>(part)->m_d.m_szORMMap == "orm.png"s);
+            CHECK(static_cast<Gate *>(part)->m_d.m_szEmissionMap == "emis.png"s);
+         }
+         if (part->GetItemType() == eItemTrigger && part->GetName() == "test_trigger"s)
+         {
+            CHECK(static_cast<Trigger *>(part)->m_d.m_szNormalMap == "normal.png"s);
+            CHECK(static_cast<Trigger *>(part)->m_d.m_szORMMap == "orm.png"s);
+            CHECK(static_cast<Trigger *>(part)->m_d.m_szEmissionMap == "emis.png"s);
+         }
+         if (part->GetItemType() == eItemKicker && part->GetName() == "test_kicker"s)
+         {
+            CHECK(static_cast<Kicker *>(part)->m_d.m_szNormalMap == "normal.png"s);
+            CHECK(static_cast<Kicker *>(part)->m_d.m_szORMMap == "orm.png"s);
+            CHECK(static_cast<Kicker *>(part)->m_d.m_szEmissionMap == "emis.png"s);
+         }
+      }
       reloaded->Release();
       std::filesystem::remove_all(packPath, ec);
    }
@@ -1218,7 +1300,13 @@ TEST_CASE("VPZ partial pack export and import")
    SUBCASE("exported materials keep their properties")
    {
       for (Material *const mat : table->m_materials)
+      {
          mat->m_fRoughness = 0.375f;
+         mat->m_fMetallic = 0.625f;
+         mat->m_fOcclusion = 0.5f;
+         mat->m_cEmission = RGB(10, 20, 30);
+         mat->m_fEmissionIntensity = 1.75f;
+      }
       const std::filesystem::path packPath = GetTmpDir() / "material-export.vpz";
       std::filesystem::remove_all(packPath, ec);
       TestFileFeedback saveFeedback;
@@ -1235,9 +1323,36 @@ TEST_CASE("VPZ partial pack export and import")
          CAPTURE(mat->m_name);
          CHECK(std::ranges::any_of(table->m_materials, [mat](const Material *m) { return m->m_name == mat->m_name; }));
          CHECK(mat->m_fRoughness == 0.375f);
+         CHECK(mat->m_fMetallic == doctest::Approx(0.625f));
+         CHECK(mat->m_fOcclusion == doctest::Approx(0.5f));
+         CHECK(mat->m_cEmission == RGB(10, 20, 30));
+         CHECK(mat->m_fEmissionIntensity == doctest::Approx(1.75f));
       }
       reloaded->Release();
       std::filesystem::remove(packPath, ec);
+
+      // Same properties must round-trip through the BIFF .vpx writer
+      const std::filesystem::path vpxPath = GetTmpDir() / "material-export.vpx";
+      std::filesystem::remove(vpxPath, ec);
+      table->m_filename = vpxPath;
+      REQUIRE(SUCCEEDED(table->Save(saveFeedback)));
+
+      CComObject<PinTable> *reloadedVpx;
+      CComObject<PinTable>::CreateInstance(&reloadedVpx);
+      reloadedVpx->AddRef();
+      REQUIRE(SUCCEEDED(reloadedVpx->LoadGameFromFilename(vpxPath, loadFeedback)));
+      CHECK(!reloadedVpx->m_materials.empty());
+      for (const Material *const mat : reloadedVpx->m_materials)
+      {
+         CAPTURE(mat->m_name);
+         CHECK(mat->m_fRoughness == doctest::Approx(0.375f));
+         CHECK(mat->m_fMetallic == doctest::Approx(0.625f));
+         CHECK(mat->m_fOcclusion == doctest::Approx(0.5f));
+         CHECK(mat->m_cEmission == RGB(10, 20, 30));
+         CHECK(mat->m_fEmissionIntensity == doctest::Approx(1.75f));
+      }
+      reloadedVpx->Release();
+      std::filesystem::remove(vpxPath, ec);
    }
 
    SUBCASE("exporting into a folder pack merges into it")
@@ -1702,8 +1817,7 @@ TEST_CASE("Light emitter radius serialization")
    if (IScriptable *const scriptable = light->GetIScriptable(); scriptable)
       scriptable->m_name = "test_light";
    table->AddPart(light);
-   light->m_d.m_BulbLight = true;
-   light->m_d.m_meshRadius = 20.f;
+   light->SetType(LightType::Halo, 20.f);
    light->m_d.m_lightRadius = 12.5f;
 
    const auto findLight = [](const PinTable *reloaded) -> Light *
@@ -1766,12 +1880,14 @@ TEST_CASE("Light emitter radius serialization")
       TestFileFeedback saveFeedback;
       REQUIRE(SUCCEEDED(table->SaveToJSON(packPath, saveFeedback)));
 
-      // Strip the field, emulating a pack written before the authored radius existed
+      // Strip the fields introduced after the legacy bulb flag, emulating a pack written before the authored radius and light type existed
       const std::filesystem::path partPath = packPath / "parts" / "test_light.json";
       REQUIRE(std::filesystem::exists(partPath));
       nlohmann::ordered_json partDoc = nlohmann::ordered_json::parse(std::ifstream(partPath));
       REQUIRE(partDoc.contains("light_radius"));
       partDoc.erase("light_radius");
+      partDoc.erase("type");
+      partDoc["bulb_light"] = true;
       {
          std::ofstream out(partPath);
          out << partDoc.dump(2);
@@ -1785,7 +1901,7 @@ TEST_CASE("Light emitter radius serialization")
       REQUIRE(SUCCEEDED(reloaded->LoadGameFromFilename(packPath, loadFeedback)));
       const Light *const reloadedLight = findLight(reloaded);
       REQUIRE(reloadedLight != nullptr);
-      CHECK(reloadedLight->m_d.m_BulbLight);
+      CHECK(reloadedLight->m_d.m_type == LightType::Halo);
       CHECK(reloadedLight->m_d.m_lightRadius == 9.f);
       reloaded->Release();
 
@@ -1802,7 +1918,7 @@ TEST_CASE("Light emitter radius serialization")
       REQUIRE(SUCCEEDED(reloaded2->LoadGameFromFilename(packPath, loadFeedback2)));
       const Light *const reloadedLight2 = findLight(reloaded2);
       REQUIRE(reloadedLight2 != nullptr);
-      CHECK(!reloadedLight2->m_d.m_BulbLight);
+      CHECK(reloadedLight2->m_d.m_type == LightType::Classic);
       CHECK(reloadedLight2->m_d.m_lightRadius == 10.f);
       reloaded2->Release();
       std::filesystem::remove_all(packPath, ec);
