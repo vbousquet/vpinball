@@ -961,13 +961,14 @@ void Primitive::Render(const unsigned int renderMask)
       RecalculateMatrices();
       if (m_vertexBufferRegenerate)
       {
+         // Vertex (keyframe/regen) motion is not captured by matWorldPrev and may cause visual glitches in the depth prepass motion vectors
          m_mesh.UploadToVB(m_meshBuffer->m_vb, m_currentFrame);
          m_vertexBufferRegenerate = false;
       }
    }
 
    // set transform
-   m_renderer->UpdateBasicShaderMatrix(m_fullMatrix);
+   m_renderer->UpdateBasicShaderMatrix(m_fullMatrix, m_prevFullMatrix.Update(m_fullMatrix, g_pplayer->m_overall_frames));
 
    // Skip parts entirely outside the view (like VR room parts behind the player). Animated meshes (frames may leave the static mesh
    // bounds) and grouped parts (drawn from a merged buffer) are always drawn
