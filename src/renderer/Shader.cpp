@@ -216,6 +216,7 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(AO),
    SHADER_TECHNIQUE(AO_shaded),
    SHADER_TECHNIQUE(fb_AO), // Display debug AO
+   SHADER_TECHNIQUE(fb_pbr_ssr), // Display debug PBR specular march
    SHADER_TECHNIQUE(fb_prepass_depth), // Display debug depth prepass depth attachment
    SHADER_TECHNIQUE(fb_prepass_normal), // Display debug depth prepass shaded normals
    SHADER_TECHNIQUE(fb_prepass_motion), // Display debug depth prepass motion vectors
@@ -456,6 +457,8 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_SAMPLER(tex_normals, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Shaded normals from the depth prepass (attachment 0)
    SHADER_SAMPLER(tex_pbr_data, 10, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // PBR roughness & opaque flag from the depth prepass (attachment 1)
    SHADER_SAMPLER(tex_ssr_lowres, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Half resolution raymarched reflections
+   SHADER_SAMPLER(tex_pbr_ssr_history, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP,
+      SamplerFilter::SF_BILINEAR), // previous frame premultiplied PBR specular march (temporal reprojection)
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
@@ -1727,7 +1730,7 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_normal), BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_motion), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssao), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssao_shaded),
       BGFX_EMBEDDED_SHADER_ST(fs_pp_ssao_shaded_mv), BGFX_EMBEDDED_SHADER_ST(fs_pp_bloom), BGFX_EMBEDDED_SHADER_ST(fs_pp_mirror), BGFX_EMBEDDED_SHADER_ST(fs_pp_copy),
       BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_masked), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_shaded), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_shaded_masked),
-      BGFX_EMBEDDED_SHADER_ST(fs_pp_pbr_march), BGFX_EMBEDDED_SHADER_ST(fs_pp_pbr_resolve), BGFX_EMBEDDED_SHADER_ST(fs_pp_copy_depth), BGFX_EMBEDDED_SHADER_ST(fs_pp_output_encode),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_pbr_march), BGFX_EMBEDDED_SHADER_ST(fs_pp_pbr_resolve), BGFX_EMBEDDED_SHADER_ST(fs_pp_pbr_ssr_display), BGFX_EMBEDDED_SHADER_ST(fs_pp_copy_depth), BGFX_EMBEDDED_SHADER_ST(fs_pp_output_encode),
       BGFX_EMBEDDED_SHADER(fs_pp_passthrough),
       // Motion Blur as post-processes
       BGFX_EMBEDDED_SHADER_ST(fs_pp_motionblur),
@@ -1948,6 +1951,7 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::SSReflection_shaded_masked, STEREO(vs_postprocess), STEREO(fs_pp_ssr_shaded_masked));
       loadProgram(embeddedShaders, ShaderTechnique::PBR_march, STEREO(vs_postprocess), STEREO(fs_pp_pbr_march));
       loadProgram(embeddedShaders, ShaderTechnique::PBR_resolve, STEREO(vs_postprocess), STEREO(fs_pp_pbr_resolve));
+      loadProgram(embeddedShaders, ShaderTechnique::fb_pbr_ssr, STEREO(vs_postprocess), STEREO(fs_pp_pbr_ssr_display));
       loadProgram(embeddedShaders, ShaderTechnique::fb_copy_depth, STEREO(vs_postprocess), STEREO(fs_pp_copy_depth));
       loadProgram(embeddedShaders, ShaderTechnique::fb_output_encode, STEREO(vs_postprocess), STEREO(fs_pp_output_encode));
 
