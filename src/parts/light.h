@@ -74,6 +74,7 @@ public:
    bool m_showBulbMesh;
    bool m_staticBulbMesh;
    float m_meshRadius;
+   bool m_roomLight = false; // PBR light standing for the room (window, ceiling): scaled by the scene lighting level like the env, unlike lamps
 
    float m_lightRadius; // Radius of the light emitting surface in VP units, used for shadow penumbra, ball reflections and PBR area specular
 
