@@ -340,6 +340,12 @@ Liberation Sans
 - Version: 11.0.0 (+ GCC 15 fix)
 - License: ZLib
 
+### ufbx
+
+- Upstream: https://github.com/ufbx/ufbx
+- Version: 0.23.1
+- License: MIT or Public Domain (see LICENSE)
+
 ### unordered-dense
 
 - Upstream: https://github.com/martinus/unordered_dense
