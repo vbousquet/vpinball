@@ -18,6 +18,7 @@
 #include "editor/PartLibraryPanel.h"
 #include "editor/PropertiesPanel.h"
 #include "editor/RendererInspectionModal.h"
+#include "editor/ConvertToPBRModal.h"
 #include "editor/ScriptPanel.h"
 #include "editor/ViewportPane.h"
 #include "editor/VPZFolderWatcher.h"
@@ -72,6 +73,7 @@ class EditorUI final
    friend class PropertiesPanel;
    friend class PropertyPane;
    friend class RendererInspectionModal;
+   friend class ConvertToPBRModal;
    friend class PartLibraryPanel;
    friend class PartLibraryPane;
    friend class ScriptPanel;
@@ -149,6 +151,7 @@ private:
    AuditDialog m_auditDialog;
    PhysicsProfileWizard m_physicsProfileWizard;
    RendererInspectionModal m_inspectionModal;
+   ConvertToPBRModal m_pbrConvertModal;
    PartLibraryPanel m_partLibrary;
    ScriptPanel m_scriptPanel;
    VPZFolderWatcher m_packWatcher;
