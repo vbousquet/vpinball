@@ -2270,7 +2270,7 @@ void PinTable::ApplyLoadedVersionFixups(const int loadfileversion)
             // Optional (LegacyTableBallShadows): ray traced ball shadows from bulb lights as in 10.7.X, before 10.8 made them a per-light option.
             // Not from large lights (falloff 500+, about half the table: e.g. GI hacks), backdrop lights (backdrop space, not table space like the balls)
             // or lights with scripted ball shadows
-            if (legacyBallShadows && light->m_d.m_BulbLight && light->m_d.m_falloff < 500.f && !light->m_desktopBackdrop && !scriptedShadowSources.contains(light))
+            if (legacyBallShadows && light->m_d.m_type == LightType::Halo && light->m_d.m_falloff < 500.f && !light->m_desktopBackdrop && !scriptedShadowSources.contains(light))
                light->m_d.m_shadows = ShadowMode::RAYTRACED_BALL_SHADOWS;
          }
       }
