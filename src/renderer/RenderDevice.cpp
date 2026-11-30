@@ -1820,6 +1820,9 @@ static const string& bgfxRendererName(const bgfx::RendererType::Enum type)
 
 std::vector<std::string> RenderDevice::GetSelectableBackendNames()
 {
+#ifdef VPX_SHADERS_METAL_ONLY
+   return { bgfxRendererName(bgfx::RendererType::Metal) }; // only Metal shaders are embedded in this build
+#endif
    bgfx::RendererType::Enum supported[bgfx::RendererType::Count];
    const int n = bgfx::getSupportedRenderers(bgfx::RendererType::Count, supported);
    std::vector<std::string> result;
@@ -1928,6 +1931,11 @@ RenderDevice::RenderDevice(
    }
    if (init.type == bgfx::RendererType::Noop)
       init.type = bgfx::RendererType::Count;
+#ifdef VPX_SHADERS_METAL_ONLY
+   if (init.type != bgfx::RendererType::Metal && init.type != bgfx::RendererType::Count)
+      PLOGW << "This build embeds Metal shaders only: using Metal instead of '" << gfxBackend << '\'';
+   init.type = bgfx::RendererType::Metal; // the other backends' shaders are stubs in this build
+#endif
    if (g_pplayer->m_vrDevice == nullptr)
    {
       // Requested only: BGFX may fall back to another backend if the requested one cannot initialize. The

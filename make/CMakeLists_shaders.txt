@@ -58,6 +58,13 @@ elseif(PLATFORM STREQUAL "android")
 elseif(PLATFORM STREQUAL "wasm")
    set(VPX_SHADER_BACKENDS "essl,wgsl")
 endif()
+# macOS only, off by default: embed the Metal shaders alone (the OpenGL and Vulkan backends are then unavailable; the player always
+# uses Metal). Cuts about 87 MB of the executable (the glsl and spv copies of every shader); the Metal shaders are unchanged.
+option(VPX_SHADERS_METAL_ONLY "macOS: embed Metal shaders only (no OpenGL / Vulkan backend, smaller executable)" OFF)
+if(VPX_SHADERS_METAL_ONLY AND PLATFORM STREQUAL "macos")
+   set(VPX_SHADER_BACKENDS "mtl")
+   add_compile_definitions(VPX_SHADERS_METAL_ONLY)
+endif()
 
 set(VPX_SHADER_GEN_DIR "${CMAKE_BINARY_DIR}/gen")
 set(VPX_SHADER_OUT_DIR "${VPX_SHADER_GEN_DIR}/shaders")
