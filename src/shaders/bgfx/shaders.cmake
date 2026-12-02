@@ -99,13 +99,34 @@ function(process_shader group source name type)
                      set(rebuild TRUE)
                   endif()
                endforeach()
+               # Every file shaderc read for this fragment (its .d from --depends): an include outside SHADER_DEPS (pbr_vsm_lookup.sh,
+               # ssr_common.sh, ...) recompiles only the fragments that include it. No .d yet (a tree from before this rule): rebuild once.
+               if(EXISTS "${frag}.d")
+                  file(READ "${frag}.d" _d)   # makefile style: "<target> : dep \\<newline> dep \\ ..." (file(STRINGS) folds the continued lines)
+                  string(REPLACE "\\\n" " " _d "${_d}")
+                  string(REPLACE "\n" " " _d "${_d}")
+                  string(REGEX REPLACE "^.* : " "" _d "${_d}")
+                  separate_arguments(_dep_lines UNIX_COMMAND "${_d}")
+                  foreach(_l IN LISTS _dep_lines)
+                     if(_l)
+                        if(NOT IS_ABSOLUTE "${_l}")
+                           set(_l "${SRC_DIR}/${_l}")
+                        endif()
+                        if(NOT EXISTS "${_l}" OR "${_l}" IS_NEWER_THAN "${frag}")
+                           set(rebuild TRUE)
+                        endif()
+                     endif()
+                  endforeach()
+               else()
+                  set(rebuild TRUE)
+               endif()
             endif()
          endif()
          if(rebuild)
             # --define takes a ';'-separated list: it must stay a single argument,
             # so it is passed quoted and kept out of the cmdline list.
             execute_process(
-               COMMAND "${SHADERC}" ${cmdline} "--define" "${define_str}" -o "${frag}.tmp"
+               COMMAND "${SHADERC}" ${cmdline} "--define" "${define_str}" -o "${frag}.tmp" --depends
                WORKING_DIRECTORY "${SRC_DIR}"
                RESULT_VARIABLE rc
                OUTPUT_VARIABLE cout
@@ -114,6 +135,7 @@ function(process_shader group source name type)
                message(FATAL_ERROR "shaderc failed (${rc}) on ${source} -> ${name}${backend}\n${cout}\n${cerr}")
             endif()
             file(RENAME "${frag}.tmp" "${frag}")
+            file(RENAME "${frag}.tmp.d" "${frag}.d")
             file(WRITE "${frag}.cmd" "${cmdline}|${define_str}")
          endif()
          file(READ "${frag}" blob)
