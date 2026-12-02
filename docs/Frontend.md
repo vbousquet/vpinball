@@ -164,37 +164,79 @@ The layout is chosen automatically from the `Player.BGSet` setting and the displ
 
 ## Themes
 
-The frontend layout can be themed. A theme is a folder containing media files named after the
-aspect ratio they target, for example `layout-21x9.webp` for a 21:9 display or `layout-9x16.webp`
-for a portrait one:
+The frontend layout can be themed. A theme is a folder containing a `layout.yaml` description
+file (with per aspect ratio variants like `layout-21x9.yaml` for a 21:9 display or
+`layout-9x16.yaml` for a portrait one) plus the media and font files it references.
 
-- `layout-AR.<img>` (required): a color keyed **still image** map that defines where each UI part
-  is rendered. The image is read on load and each colored shape is turned into a zone:
-  - RGB 0,255,0 (green): playfield preview (min/max rectangle)
-  - RGB 0,0,255 (blue): backglass preview (min/max rectangle)
-  - RGB 0,255,255 (cyan): instruction card preview (min/max rectangle)
-  - RGB 255,0,255 (magenta) and RGB 255,255,255 (white): reserved zones (the top and bottom chrome
-    bars are drawn at the display's edges and do not use theme zones)
-  - RGB 255,0,0 (red): table wheel lower and upper bounds, scanned from left to right by column
-    (missing columns are interpolated from their neighbours)
-  - RGB 255,255,0 (yellow): table information pane (title, manufacturer, year, play statistics)
-  - the zone colors are the vertices of the RGB cube (except black): they stay correctly
-    identified even on lossy formats like webp; transparent pixels and any other color are
-    ignored, so theme creators can use them as layout helpers
+The layout is a simple YAML document listing the elements to draw, in order (later elements
+draw on top). Elements are positioned on a normalized design canvas: coordinates are fractions
+of the canvas with a top left origin, and the canvas aspect ratio is the one encoded in the
+layout file name suffix (the exact display aspect for the unsuffixed `layout.yaml` fallback).
+The canvas is fit on the display height and center cropped on width. The document looks like:
 
-  Zones that are absent from the map simply hide the corresponding UI part.
-- `underlay-AR.<img|video>` (optional): drawn under the media and UI parts.
-- `overlay-AR.<img|video>` (optional): drawn over everything.
-- `wheel-empty-AR.<img|video>` (optional): placeholder drawn in wheel cells for tables without
-  wheel or playfield media, with the table name overlaid on several lines.
+```yaml
+elements:
+  - type: media
+    rect: [0.382, 0.0, 0.236, 1.0]
+    source: table-type:Playfield
+    rotation: auto
+    start-trigger: show
+    stop-trigger: none
+  - type: text
+    rect: [0.628, 0.081, 0.235, 0.631]
+    font: { file: myfont.ttf, size: 0.022 }
+    markdown: "**{title}**\n{manufacturer} ({year})"
+  - type: wheel
+    rect: [0.0, 0.642, 1.0, 0.283]
+    band:
+      - [0.0, 0.1, 0.9]
+      - [0.5, 0.0, 1.0]
+      - [1.0, 0.1, 0.9]
+  - type: list
+    rect: [0.3, 0.2, 0.4, 0.5]
+    font: 0.03
+```
 
-Files without an aspect ratio suffix (`layout.webp`, ...) are accepted as a universal fallback.
-Underlay, overlay and wheel-empty accept the same still image formats as `layout` plus animated
-medias (videos like `.mp4`, animated images like `.apng`), which play on a loop like the table
-medias.
-When several aspect ratio variants exist, the frontend picks the closest one that is at least as
-wide as the display (the closest bigger match); if none fits, the widest available variant is used.
-The selected images are fit on the display height and centered, cropping the sides as needed.
+The element types are:
+
+- `media`: a still image, animated image or video drawn in its rectangle, keeping the media
+  aspect (letterboxed, centered). Its fields are:
+  - `rect` (required): `[x, y, width, height]` in canvas fractions
+  - `source` (required): `theme-file:filename` for a file of the theme folder, or
+    `table-type:typename` for a media of the selected table, the type names being the ones of
+    the table catalog (`Playfield`, `Backglass`, `GameHelp`, `Wheel`, ...). The playfield media
+    falls back to the backglass when the table has none
+  - `rotation` (optional): a clockwise rotation in degrees, or `auto` to turn landscape
+    playfield media 90 degrees when shown in a portrait rectangle
+  - `start-trigger` / `stop-trigger` (optional): the events driving the visibility and playback
+    of the element, a single value or a `[a, b]` list out of `show` (when the theme starts
+    being displayed), `none`, `nav-left`, `nav-right` (wheel navigation steps) and
+    `nav-cat-left`, `nav-cat-right` (category jumps). Hidden until a start trigger fires,
+    hidden again on a stop trigger; animated medias restart playing from their beginning when
+    a start trigger fires and freeze while hidden. The default is `show` / `none`
+- `text`: markdown text drawn in its rectangle, with `{placeholder}` substitution of table
+  informations: `{title}`, `{manufacturer}`, `{year}`, `{authors}`, `{playcount}`, `{runtime}`,
+  `{last-played}`, `{rating}` and `{table-filename}`. Strings holding blanks or `#` are double
+  quoted, `\n` encoding line breaks. Its fields are `rect`, `font` and `markdown`
+- `wheel`: the table wheel, unframed media cells sliding along a band. The `band` is a sequence
+  of `[x, y1, y2]` control points relative to the element rectangle with a bottom left origin
+  (y up): for a cell at horizontal position x, y1/y2 are the lower/upper edges its height is
+  scaled to fit, linearly interpolated between the control points (which also define the cell
+  elevation, curved bands raising the centered cell). Seven cells span the band; the band is
+  written either inline (`band: [[0, 0.1, 0.9], ...]`) or as a block of `- [x, y1, y2]` lines.
+  When a table has no wheel media, the `wheel-empty-AR.<img|video>` placeholder (if any) is
+  drawn instead with the table name overlaid
+- `list`: a vertical scrolling list of the table titles, the selection highlighted and kept
+  visible, rows clickable for selection. Its fields are `rect` and `font`
+
+The `font` of text and list elements is either a size or a `{ file: name.ttf, size: 0.03 }`
+mapping, the file being a ttf/otf font of the theme folder (the built-in UI font when empty)
+and the size a fraction of the canvas height.
+
+Media files accept the still image formats plus animated medias (videos like `.mp4`, animated
+images like `.apng`), which play on a loop like the table medias. When several aspect ratio
+variants exist, the frontend picks the closest one that is at least as wide as the display (the
+closest bigger match); if none fits, the widest available variant is used.
 
 Themes are discovered as subfolders of:
 
