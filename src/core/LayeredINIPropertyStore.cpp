@@ -98,6 +98,16 @@ void LayeredINIPropertyStore::DiscardExcludedGroups()
    }
 }
 
+// An index or on / off value as VPX 10.8 wrote table options in old inis: a float with no fraction ("1.000000", "2.000000")
+static bool TryParseIntegralFloat(const string& value, int& intValue)
+{
+   float f;
+   if (!try_parse_float(value, f) || f != std::floor(f) || std::abs(f) > 1e9f)
+      return false;
+   intValue = static_cast<int>(f);
+   return true;
+}
+
 bool LayeredINIPropertyStore::LoadFromINI(PropertyRegistry::PropId id)
 {
    const PropertyDef* prop = m_registry.get().GetProperty(id);
@@ -116,7 +126,7 @@ bool LayeredINIPropertyStore::LoadFromINI(PropertyRegistry::PropId id)
       break;
 
    case PropertyDef::Type::Int:
-      if (int intValue; try_parse_int(value, intValue))
+      if (int intValue; try_parse_int(value, intValue) || TryParseIntegralFloat(value, intValue))
          Set(id, intValue);
       else
          return false;
@@ -125,6 +135,8 @@ bool LayeredINIPropertyStore::LoadFromINI(PropertyRegistry::PropId id)
    case PropertyDef::Type::Bool:
       if (int intValue; try_parse_int(value, intValue))
          Set(id, intValue != 0 ? 1 : 0);
+      else if (float floatValue; try_parse_float(value, floatValue)) // "1.000000": VPX 10.8's old inis
+         Set(id, floatValue != 0.f ? 1 : 0);
       else if (StrCompareNoCase(value, "true"s) || StrCompareNoCase(value, "on"s) || StrCompareNoCase(value, "enable"s))
          Set(id, 1);
       else if (StrCompareNoCase(value, "false"s) || StrCompareNoCase(value, "off"s) || StrCompareNoCase(value, "disable"s))
@@ -138,6 +150,8 @@ bool LayeredINIPropertyStore::LoadFromINI(PropertyRegistry::PropId id)
       auto enumProp = dynamic_cast<const EnumPropertyDef*>(prop);
       if (const int intValue = enumProp->ParseEnum(value); enumProp->IsValid(intValue))
          Set(id, intValue);
+      else if (int index; TryParseIntegralFloat(value, index) && enumProp->IsValid(index)) // "2.000000": VPX 10.8's old inis
+         Set(id, index);
       else
          return false;
       break;
