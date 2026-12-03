@@ -185,7 +185,11 @@ elements:
   - type: text
     rect: [0.628, 0.081, 0.235, 0.631]
     font: { file: myfont.ttf, size: 0.022 }
-    markdown: "**{title}**\n{manufacturer} ({year})"
+    color: [0.667, 0.667, 0.745, 0.902]
+    background: [0.0, 0.0, 0.0, 0.45]
+    padding: 0.009
+    h1: { file: builtin:bold, scale: 1.65, color: [1, 1, 1, 1], separator: true }
+    markdown: "# {title}\n{manufacturer}{#year}{#manufacturer} {/manufacturer}({year}){/year}"
   - type: wheel
     rect: [0.0, 0.642, 1.0, 0.283]
     band:
@@ -217,7 +221,30 @@ The element types are:
 - `text`: markdown text drawn in its rectangle, with `{placeholder}` substitution of table
   informations: `{title}`, `{manufacturer}`, `{year}`, `{authors}`, `{playcount}`, `{runtime}`,
   `{last-played}`, `{rating}` and `{table-filename}`. Strings holding blanks or `#` are double
-  quoted, `\n` encoding line breaks. Its fields are `rect`, `font` and `markdown`
+  quoted, `\n` encoding line breaks. Its fields are:
+  - `rect` (required) and `markdown` (required)
+  - `font` (optional): the normal text font and size, either a size shorthand or a
+    `{ file: font.ttf, size: 0.03 }` mapping. The file is a `.ttf`/`.otf` file of the theme
+    folder, `builtin:regular` or `builtin:bold`; sizes are fractions of the canvas height
+  - `color` (optional): the normal text color as normalized `[r, g, b]` or `[r, g, b, a]` floats
+  - `background` (optional): a plain rectangle drawn behind the text, as a normalized RGBA color.
+    When omitted, the text pane is fully transparent
+  - `padding` (optional): space between the element rectangle and the text, in fractions of the
+    canvas height (like font sizes). It is either a scalar applied to all sides, `[x, y]`, or
+    `[left, top, right, bottom]`
+  - `emphasis`, `strong`, `h1`, `h2`, `h3` and `link` (optional): style overrides of the
+    corresponding markdown roles, written as flow mappings. Their properties are `file` (a theme
+    font file, `builtin:regular` or `builtin:bold`), `scale` (relative to the element font size),
+    `color`, plus `separator` for headings and `underline` for links. For example:
+    `h1: { file: builtin:bold, scale: 1.65, color: [1, 1, 1, 1], separator: true }`
+
+  Missing optional data can be hidden with conditional blocks: `{#year} ({year}){/year}` emits its
+  contents only when `year` has a value. Blocks may be nested, and putting the trailing `\n` inside
+  a block removes the whole line when the value is missing. For this purpose, `year`, `playcount`
+  and `rating` have no value when they are zero, and `runtime` has none when no play time was
+  recorded. Unknown normal placeholders are left unchanged, unknown conditional keys are treated
+  as having no value, and malformed conditional blocks are left unchanged. No automatic punctuation
+  or whitespace cleanup is performed
 - `wheel`: the table wheel, unframed media cells sliding along a band. The `band` is a sequence
   of `[x, y1, y2]` control points relative to the element rectangle with a bottom left origin
   (y up): for a cell at horizontal position x, y1/y2 are the lower/upper edges its height is
@@ -231,7 +258,15 @@ The element types are:
 
 The `font` of text and list elements is either a size or a `{ file: name.ttf, size: 0.03 }`
 mapping, the file being a ttf/otf font of the theme folder (the built-in UI font when empty)
-and the size a fraction of the canvas height.
+and the size a fraction of the canvas height. Text elements additionally accept the reserved font
+names `builtin:regular` and `builtin:bold` in their main font and markdown role styles.
+
+Markdown role properties that are omitted use the frontend defaults: emphasis/strong/link scale 1,
+H1/H2/H3 scales approximately 20/13, 18/13 and 15/13, H1/H2 separators enabled, H3 separator
+disabled, and link underlines enabled. Strong text and headings use `builtin:bold` unless a role
+font is authored; emphasis and links inherit the element font unless overridden. Colors are normalized
+RGBA floats, so `[1, 1, 1, 0.5]` is translucent white. Text currently always aligns to the top left
+of its padded rectangle; backgrounds are plain rectangles without rounding or borders.
 
 Media files accept the still image formats plus animated medias (videos like `.mp4`, animated
 images like `.apng`), which play on a loop like the table medias. When several aspect ratio

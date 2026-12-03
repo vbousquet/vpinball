@@ -4,6 +4,9 @@
 
 #include "core/TableCatalog.h"
 
+#include <functional>
+#include <optional>
+
 namespace VPX::Frontend
 {
 
@@ -60,15 +63,36 @@ public:
       uint8_t stopTriggers = TriggerNone;
    };
 
+   using Color = std::array<float, 4>;
+
+   // Style override of one markdown role. Empty/unset properties inherit the role defaults
+   // (themselves derived from the element's normal text style)
+   struct TextStyle
+   {
+      string fontFile; // Theme font file, or the reserved 'builtin:regular'/'builtin:bold' fonts
+      std::optional<float> scale; // Relative to the element's base font size
+      std::optional<Color> color;
+      std::optional<bool> separator; // Headings only
+      std::optional<bool> underline; // Links only
+   };
+
    // A text element: markdown text drawn in its rectangle, with '{placeholder}' substitution of
-   // table informations ({title}, {playcount}, {table-filename}, ...). The font is a ttf/otf file
-   // of the theme folder (the built-in UI font when empty), sized as a fraction of the canvas height
+   // table informations ({title}, {playcount}, {table-filename}, ...) and conditional blocks
+   // ('{#year}...{/year}'). The font is a ttf/otf file of the theme folder (the built-in UI font
+   // when empty), sized as a fraction of the canvas height. The pane is transparent unless a
+   // background color is authored; padding is in fractions of the canvas height (left, top,
+   // right, bottom)
    struct TextElement
    {
       Rect rect;
       string fontFile;
       float fontSize = 0.03f;
       string markdown;
+      std::optional<Color> color;
+      std::optional<Color> background;
+      std::array<float, 4> padding {};
+      TextStyle emphasis, strong, link;
+      std::array<TextStyle, 3> headings;
    };
 
    // The table wheel: unframed media cells sliding along a band. The band is a sequence of
@@ -116,6 +140,12 @@ public:
    // (rect, source, ...) are dropped with a log; a document with no valid element yields an empty
    // sequence. Returns false only when the document is not parseable at all.
    static bool ParseLayout(const string &yaml, Layout &layout);
+
+   // Expands the '{placeholder}' tokens of a text template through 'resolve' (returning whether
+   // the placeholder is known and writing its value), together with '{#placeholder}...{/placeholder}'
+   // conditional blocks emitted only when the placeholder has a non-empty value. Unknown normal
+   // placeholders and malformed blocks are preserved literally.
+   static string ExpandTextTemplate(const string &text, const std::function<bool(const string &key, string &value)> &resolve);
 
    // Selects the layout file of a theme folder best fitting a target aspect ratio (width/height),
    // and extracts the design aspect of the selected variant (0 for the unsuffixed universal one).

@@ -28,8 +28,11 @@ elements:
   # The table informations in the right column
   - type: text
     rect: [0.628, 0.081, 0.235, 0.631]
-    font: 0.022
-    markdown: "#{title}\n{manufacturer} ({year})\n{authors}\n\nPlayed {playcount} times\n{last-played}"
+    font: 0.017
+    color: [0.667, 0.667, 0.745, 0.902]
+    padding: 0.009
+    h1: { file: builtin:bold, scale: 1.65, color: [1, 1, 1, 1], separator: true }
+    markdown: "# {title}\n{manufacturer}{#year}{#manufacturer} {/manufacturer}({year}){/year}\n{#authors}by {authors}\n{/authors}{#playcount}Played {playcount} times{#runtime} - total {runtime}{/runtime}\n{/playcount}{#last-played}Last played: {last-played}{/last-played}"
 
   # The decorative theme animation, over the medias and under the wheel
   - type: media

@@ -99,6 +99,13 @@ TEST_CASE("FrontendTheme::ParseLayout elements")
                                               "  - type: text\n"
                                               "    rect: [0.55, 0.06, 0.44, 0.12]\n"
                                               "    font: { file: myfont.ttf, size: 0.04 }\n"
+                                              "    color: [0.667, 0.667, 0.745, 0.902]\n"
+                                              "    background: [0, 0, 0, 0.45]\n"
+                                              "    padding: [0.01, 0.02]\n"
+                                              "    emphasis: { scale: 0.9, color: [0.5, 0.5, 0.5, 1] }\n"
+                                              "    strong: { file: builtin:bold, scale: 1.1, color: [1, 1, 1, 1] }\n"
+                                              "    h1: { file: builtin:bold, scale: 1.6, color: [1, 1, 1, 1], separator: true }\n"
+                                              "    link: { scale: 1.0, color: [0.4, 0.7, 1, 1], underline: false }\n"
                                               "    markdown: \"**{title}**\\n{manufacturer}\"\n"
                                               "  - type: wheel\n"
                                               "    rect: [0, 0.8, 1, 0.15]\n"
@@ -133,6 +140,26 @@ TEST_CASE("FrontendTheme::ParseLayout elements")
    CHECK(layout.elements[2].text.fontFile == "myfont.ttf"s);
    CHECK(layout.elements[2].text.fontSize == doctest::Approx(0.04f));
    CHECK(layout.elements[2].text.markdown == "**{title}**\n{manufacturer}"s);
+   REQUIRE(layout.elements[2].text.color.has_value());
+   CHECK((*layout.elements[2].text.color)[0] == doctest::Approx(0.667f));
+   CHECK((*layout.elements[2].text.color)[3] == doctest::Approx(0.902f));
+   REQUIRE(layout.elements[2].text.background.has_value());
+   CHECK((*layout.elements[2].text.background)[3] == doctest::Approx(0.45f));
+   CHECK(layout.elements[2].text.padding[0] == doctest::Approx(0.01f));
+   CHECK(layout.elements[2].text.padding[1] == doctest::Approx(0.02f));
+   CHECK(layout.elements[2].text.padding[2] == doctest::Approx(0.01f));
+   CHECK(layout.elements[2].text.padding[3] == doctest::Approx(0.02f));
+   REQUIRE(layout.elements[2].text.emphasis.scale.has_value());
+   CHECK(*layout.elements[2].text.emphasis.scale == doctest::Approx(0.9f));
+   CHECK(layout.elements[2].text.strong.fontFile == "builtin:bold"s);
+   REQUIRE(layout.elements[2].text.strong.scale.has_value());
+   CHECK(*layout.elements[2].text.strong.scale == doctest::Approx(1.1f));
+   REQUIRE(layout.elements[2].text.headings[0].separator.has_value());
+   CHECK(*layout.elements[2].text.headings[0].separator);
+   REQUIRE(layout.elements[2].text.headings[0].scale.has_value());
+   CHECK(*layout.elements[2].text.headings[0].scale == doctest::Approx(1.6f));
+   REQUIRE(layout.elements[2].text.link.underline.has_value());
+   CHECK(!*layout.elements[2].text.link.underline);
 
    REQUIRE(layout.elements[3].type == FrontendTheme::Element::Type::Wheel);
    REQUIRE(layout.elements[3].wheel.band.size() == 3);
@@ -166,6 +193,20 @@ TEST_CASE("FrontendTheme::ParseLayout invalid elements are dropped")
    CHECK(layout.elements[0].media.mediaType == TableCatalog::MediaType::Backglass);
 }
 
+TEST_CASE("FrontendTheme::ParseLayout invalid optional text style is ignored")
+{
+   using VPX::Frontend::FrontendTheme;
+   FrontendTheme::Layout layout;
+   CHECK(FrontendTheme::ParseLayout("elements:\n"
+                                    "  - type: text\n"
+                                    "    rect: [0, 0, 1, 1]\n"
+                                    "    h1: { scale: -1 }\n"
+                                    "    markdown: \"**{title}**\"\n",
+      layout));
+   REQUIRE(layout.elements.size() == 1);
+   CHECK(!layout.elements[0].text.headings[0].scale.has_value());
+}
+
 TEST_CASE("FrontendTheme::ParseLayout inline band")
 {
    using VPX::Frontend::FrontendTheme;
@@ -178,6 +219,34 @@ TEST_CASE("FrontendTheme::ParseLayout inline band")
    REQUIRE(layout.elements.size() == 1);
    REQUIRE(layout.elements[0].wheel.band.size() == 3);
    CHECK(layout.elements[0].wheel.band[2][1] == doctest::Approx(0.1f));
+}
+
+TEST_CASE("FrontendTheme::ExpandTextTemplate")
+{
+   using VPX::Frontend::FrontendTheme;
+   const auto resolve = [](const string &key, string &value)
+   {
+      if (key == "present"s)
+      {
+         value = "yes"s;
+         return true;
+      }
+      if (key == "empty"s)
+      {
+         value.clear();
+         return true;
+      }
+      return false;
+   };
+
+   CHECK(FrontendTheme::ExpandTextTemplate("{#present}({present}){/present}"s, resolve) == "(yes)"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("{#empty}({empty}){/empty}"s, resolve) == ""s);
+   CHECK(FrontendTheme::ExpandTextTemplate("a{empty}b"s, resolve) == "ab"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("{#present}A{#empty}B{/empty}{#present}C{/present}{/present}"s, resolve) == "AC"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("{unknown}"s, resolve) == "{unknown}"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("{#present}abc"s, resolve) == "{#present}abc"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("{/present}"s, resolve) == "{/present}"s);
+   CHECK(FrontendTheme::ExpandTextTemplate("one\n{#present}two\n{/present}{#empty}three\n{/empty}four"s, resolve) == "one\ntwo\nfour"s);
 }
 
 TEST_CASE("FrontendTheme::EvalWheelBand")
@@ -217,12 +286,16 @@ TEST_CASE("FrontendTheme::ParseLayout bundled theme")
    FrontendTheme::Layout layout;
    CHECK(FrontendTheme::ParseLayout(buffer.str(), layout));
    CHECK(layout.elements.size() >= 3);
-   bool hasWheel = false, hasPlayfield = false;
+   bool hasWheel = false, hasPlayfield = false, hasStyledInfo = false;
    for (const auto &element : layout.elements)
    {
       hasWheel |= element.type == FrontendTheme::Element::Type::Wheel;
       hasPlayfield |= element.type == FrontendTheme::Element::Type::Media && !element.media.themeFile && element.media.mediaType == TableCatalog::MediaType::Playfield;
+      if (element.type == FrontendTheme::Element::Type::Text)
+         hasStyledInfo
+            |= element.text.markdown.find("{#year}"s) != string::npos && element.text.color.has_value() && element.text.headings[0].scale.has_value() && !element.text.background.has_value();
    }
    CHECK(hasWheel);
    CHECK(hasPlayfield);
+   CHECK(hasStyledInfo);
 }

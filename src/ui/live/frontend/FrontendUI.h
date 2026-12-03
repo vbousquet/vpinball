@@ -20,6 +20,11 @@
 
 class LiveUI;
 
+namespace ImGui
+{
+struct MarkdownFormatInfo;
+}
+
 namespace VPX::InGameUI
 {
 class LoadingPage;
@@ -168,7 +173,12 @@ private:
    // A theme font resolved from its file name, loaded once (the size is applied dynamically at
    // draw time); nullptr for the default ImGui font or a font file that failed to load
    ImFont *GetThemeFont(const string &fontFile);
-   // Substitutes the table information placeholders of a text element's markdown
+   // A font reference of a text element or markdown role: a theme font file, one of the reserved
+   // 'builtin:regular'/'builtin:bold' fonts, or the inherited fallback when empty
+   ImFont *ResolveTextFont(const string &fontFile, ImFont *fallback);
+   // Markdown formatting applying the style overrides of the text element being rendered
+   static void MarkdownFormatCallback(const ImGui::MarkdownFormatInfo &info, bool start);
+   // Expands the table information placeholders and conditional blocks of a text element's markdown
    string SubstituteText(const string &markdown, const TableCatalog::Entry *selected) const;
    vector<FrontendTheme::Entry> m_themes;
    string m_themeKey; // Settings + aspect bucket of the loaded theme variant

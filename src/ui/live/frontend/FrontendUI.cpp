@@ -1712,52 +1712,53 @@ ImFont *FrontendUI::GetThemeFont(const string &fontFile)
    return font;
 }
 
+ImFont *FrontendUI::ResolveTextFont(const string &fontFile, ImFont *const fallback)
+{
+   if (fontFile.empty())
+      return fallback;
+   if (fontFile == "builtin:regular"s)
+      return m_liveUI.GetOverlayFont();
+   if (fontFile == "builtin:bold"s)
+      return m_liveUI.GetOverlayBoldFont();
+   if (ImFont *const font = GetThemeFont(fontFile); font != nullptr)
+      return font;
+   return fallback;
+}
+
 string FrontendUI::SubstituteText(const string &markdown, const TableCatalog::Entry *const selected) const
 {
-   // Substitutes the table information placeholders; unknown ones are left as is
-   string result;
-   size_t pos = 0;
-   while (pos < markdown.size())
-   {
-      const size_t open = markdown.find('{', pos);
-      const size_t close = open == string::npos ? string::npos : markdown.find('}', open);
-      if (open == string::npos || close == string::npos)
+   // Substitutes the table information placeholders through the theme template expander; unknown
+   // ones are left as is, semantically absent ones resolve to empty (hiding conditional blocks)
+   return FrontendTheme::ExpandTextTemplate(markdown,
+      [selected](const string &key, string &value)
       {
-         result += markdown.substr(pos);
-         break;
-      }
-      result += markdown.substr(pos, open - pos);
-      const string key = markdown.substr(open + 1, close - open - 1);
-      bool known = true;
-      string value;
-      if (key == "title"s)
-         value = selected != nullptr ? selected->title : string();
-      else if (key == "manufacturer"s)
-         value = selected != nullptr ? selected->info.manufacturer : string();
-      else if (key == "year"s)
-         value = selected != nullptr && selected->info.year != 0 ? std::to_string(selected->info.year) : string();
-      else if (key == "authors"s)
-      {
-         if (selected != nullptr)
-            for (size_t i = 0; i < selected->info.authors.size(); i++)
-               value += (i == 0 ? ""s : ", "s) + selected->info.authors[i];
-      }
-      else if (key == "playcount"s)
-         value = selected != nullptr ? std::to_string(selected->vpx.startCount) : string();
-      else if (key == "runtime"s)
-         value = selected != nullptr ? FormatRunTime(selected->vpx.runTime) : string();
-      else if (key == "last-played"s)
-         value = selected != nullptr && !selected->vpx.lastRun.empty() ? selected->vpx.lastRun.substr(0, 10) : string();
-      else if (key == "rating"s)
-         value = selected != nullptr && selected->user.rating > 0 ? std::format("{}/10", selected->user.rating) : string();
-      else if (key == "table-filename"s)
-         value = selected != nullptr ? PathToUTF8(selected->tablePath.filename()) : string();
-      else
-         known = false;
-      result += known ? value : markdown.substr(open, close - open + 1);
-      pos = close + 1;
-   }
-   return result;
+         value.clear();
+         if (key == "title"s)
+            value = selected != nullptr ? selected->title : string();
+         else if (key == "manufacturer"s)
+            value = selected != nullptr ? selected->info.manufacturer : string();
+         else if (key == "year"s)
+            value = selected != nullptr && selected->info.year != 0 ? std::to_string(selected->info.year) : string();
+         else if (key == "authors"s)
+         {
+            if (selected != nullptr)
+               for (size_t i = 0; i < selected->info.authors.size(); i++)
+                  value += (i == 0 ? ""s : ", "s) + selected->info.authors[i];
+         }
+         else if (key == "playcount"s)
+            value = selected != nullptr && selected->vpx.startCount > 0 ? std::to_string(selected->vpx.startCount) : string();
+         else if (key == "runtime"s)
+            value = selected != nullptr ? FormatRunTime(selected->vpx.runTime) : string();
+         else if (key == "last-played"s)
+            value = selected != nullptr && !selected->vpx.lastRun.empty() ? selected->vpx.lastRun.substr(0, 10) : string();
+         else if (key == "rating"s)
+            value = selected != nullptr && selected->user.rating > 0 ? std::format("{}/10", selected->user.rating) : string();
+         else if (key == "table-filename"s)
+            value = selected != nullptr ? PathToUTF8(selected->tablePath.filename()) : string();
+         else
+            return false;
+         return true;
+      });
 }
 
 void FrontendUI::UpdateTheme()
@@ -1862,8 +1863,14 @@ void FrontendUI::MakeDefaultLayout()
       FrontendTheme::Element element;
       element.type = FrontendTheme::Element::Type::Text;
       element.text.rect = { x, y, w, h };
-      element.text.fontSize = 0.022f;
-      element.text.markdown = "**{title}**\n{manufacturer} ({year})\nPlayed {playcount} times";
+      element.text.fontSize = 0.017f;
+      element.text.color = FrontendTheme::Color { 0.667f, 0.667f, 0.745f, 0.902f };
+      element.text.padding = { 0.006f, 0.006f, 0.006f, 0.006f };
+      element.text.headings[0].fontFile = "builtin:bold"s;
+      element.text.headings[0].scale = 1.65f;
+      element.text.headings[0].color = FrontendTheme::Color { 1.f, 1.f, 1.f, 1.f };
+      element.text.headings[0].separator = true;
+      element.text.markdown = "# {title}\n{manufacturer}{#year}{#manufacturer} {/manufacturer}({year}){/year}\n{#playcount}Played {playcount} times{/playcount}";
       return element;
    };
    switch (ResolvePresentation())
@@ -1976,26 +1983,168 @@ void FrontendUI::DrawMediaElement(const size_t index, const TableCatalog::Entry 
    }
 }
 
+namespace
+{
+   struct FrontendMarkdownContext
+   {
+      FrontendUI *ui;
+      const FrontendTheme::TextElement *element;
+      ImFont *baseFont;
+      float baseFontPx;
+      ImVec4 normalColor;
+      bool firstBlock = true;
+   };
+
+   ImVec4 ToImVec4(const FrontendTheme::Color &color) { return ImVec4(color[0], color[1], color[2], color[3]); }
+
+   struct MarkdownRoleFormat
+   {
+      const FrontendTheme::TextStyle *style = nullptr;
+      bool styled = false;
+      bool boldByDefault = false;
+      bool heading = false;
+      bool link = false;
+      int headingIndex = 0;
+      float defaultScale = 1.f;
+      ImVec4 defaultColor;
+   };
+
+   MarkdownRoleFormat GetMarkdownRoleFormat(const ImGui::MarkdownFormatInfo &info, const FrontendTheme::TextElement &element, const ImVec4 &normalColor)
+   {
+      MarkdownRoleFormat role;
+      role.defaultColor = normalColor;
+      switch (info.type)
+      {
+      case ImGui::MarkdownFormatType::EMPHASIS:
+         role.styled = true;
+         if (info.level == 1)
+         {
+            role.style = &element.emphasis;
+            role.defaultColor = ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+         }
+         else
+         {
+            role.style = &element.strong;
+            role.boldByDefault = true;
+         }
+         break;
+      case ImGui::MarkdownFormatType::HEADING:
+         role.styled = true;
+         role.heading = true;
+         role.boldByDefault = true;
+         role.headingIndex = std::clamp(info.level, 1, 3) - 1;
+         role.style = &element.headings[role.headingIndex];
+         role.defaultScale = role.headingIndex == 0 ? 20.f / 13.f : role.headingIndex == 1 ? 18.f / 13.f : 15.f / 13.f;
+         break;
+      case ImGui::MarkdownFormatType::LINK:
+         role.styled = true;
+         role.link = true;
+         role.style = &element.link;
+         role.defaultColor = ImGui::GetStyle().Colors[ImGuiCol_ButtonHovered];
+         break;
+      default: break;
+      }
+      return role;
+   }
+
+   ImVec4 GetMarkdownRoleColor(const MarkdownRoleFormat &role) { return role.style != nullptr && role.style->color.has_value() ? ToImVec4(*role.style->color) : role.defaultColor; }
+}
+
+void FrontendUI::MarkdownFormatCallback(const ImGui::MarkdownFormatInfo &info, const bool start)
+{
+   FrontendMarkdownContext *const context = static_cast<FrontendMarkdownContext *>(info.config != nullptr ? info.config->userData : nullptr);
+   if (context == nullptr)
+      return;
+   const MarkdownRoleFormat role = GetMarkdownRoleFormat(info, *context->element, context->normalColor);
+   if (!role.styled)
+   {
+      if (start)
+         context->firstBlock = false;
+      return;
+   }
+
+   if (start)
+   {
+      const bool firstBlock = context->firstBlock;
+      context->firstBlock = false;
+      if (role.heading && !firstBlock)
+         ImGui::NewLine();
+
+      ImFont *const inheritedFont = role.boldByDefault ? context->ui->m_liveUI.GetOverlayBoldFont() : context->baseFont;
+      ImFont *const font = role.style->fontFile.empty() ? inheritedFont : context->ui->ResolveTextFont(role.style->fontFile, inheritedFont);
+      const float scale = role.style->scale.value_or(role.defaultScale);
+      ImGui::PushFont(font, context->baseFontPx * scale);
+      ImGui::PushStyleColor(ImGuiCol_Text, GetMarkdownRoleColor(role));
+      return;
+   }
+
+   const ImVec4 color = GetMarkdownRoleColor(role);
+   if (role.heading)
+   {
+      if (role.style->separator.value_or(role.headingIndex < 2))
+      {
+         ImGui::PushStyleColor(ImGuiCol_Separator, color);
+         ImGui::Separator();
+         ImGui::PopStyleColor();
+      }
+      ImGui::NewLine();
+   }
+   if (role.link && role.style->underline.value_or(true))
+      ImGui::UnderLine(color);
+   ImGui::PopStyleColor();
+   ImGui::PopFont();
+}
+
 void FrontendUI::DrawTextElement(const FrontendTheme::TextElement &element, const TableCatalog::Entry *const selected, const ImVec2 &pos, const ImVec2 &size)
 {
    const string text = SubstituteText(element.markdown, selected);
-   if (text.empty())
-      return;
    const ImGuiIO &io = ImGui::GetIO();
    float scale, offsetX, offsetY;
    FrontendTheme::ComputeFit(m_themeAspect, 1.f, static_cast<int>(io.DisplaySize.x), static_cast<int>(io.DisplaySize.y), scale, offsetX, offsetY);
    const float fontPx = std::max(8.f, (element.fontSize > 0.f ? element.fontSize : 0.03f) * scale);
-   ImFont *const themeFont = GetThemeFont(element.fontFile);
+   ImFont *const baseFont = ResolveTextFont(element.fontFile, ImGui::GetFont());
+   const ImVec4 normalColor = element.color.has_value() ? ToImVec4(*element.color) : ImGui::GetStyle().Colors[ImGuiCol_Text];
 
-   // The markdown renderer wraps inside the window content region: a child sized to the element
-   // rect constrains the layout to it
-   ImGui::SetCursorScreenPos(pos);
+   if (element.background.has_value() && (*element.background)[3] > 0.f)
+   {
+      ImDrawList *const drawList = ImGui::GetWindowDrawList();
+      drawList->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), ImGui::ColorConvertFloat4ToU32(ToImVec4(*element.background)));
+   }
+   if (text.empty())
+      return;
+
+   // Padding is authored in canvas height fractions, like the font size, so it scales uniformly
+   // with the design canvas independently of the display aspect ratio
+   const float padL = element.padding[0] * scale;
+   const float padT = element.padding[1] * scale;
+   const float padR = element.padding[2] * scale;
+   const float padB = element.padding[3] * scale;
+   const ImVec2 innerPos(pos.x + padL, pos.y + padT);
+   const ImVec2 innerSize(size.x - padL - padR, size.y - padT - padB);
+   if (innerSize.x <= 0.f || innerSize.y <= 0.f)
+      return;
+
+   // The markdown renderer wraps inside the window content region: a transparent child sized to
+   // the padded element rect constrains the layout to it (the pane background is drawn explicitly)
+   ImGui::SetCursorScreenPos(innerPos);
    ImGui::PushID(&element);
-   ImGui::BeginChild("##themeText", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
-   ImGui::PushFont(themeFont != nullptr ? themeFont : ImGui::GetFont(), fontPx);
-   ImGui::Markdown(text.c_str(), text.length(), m_liveUI.GetMarkdownConfig());
+   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.f, 0.f));
+   ImGui::BeginChild("##themeText", innerSize, ImGuiChildFlags_None,
+      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
+
+   FrontendMarkdownContext context { this, &element, baseFont, fontPx, normalColor };
+   ImGui::MarkdownConfig config = m_liveUI.GetMarkdownConfig();
+   config.userData = &context;
+   config.formatCallback = MarkdownFormatCallback;
+   config.imageCallback = nullptr; // The shared image callback expects LiveUI as its user data
+
+   ImGui::PushFont(baseFont, fontPx);
+   ImGui::PushStyleColor(ImGuiCol_Text, normalColor);
+   ImGui::Markdown(text.c_str(), text.length(), config);
+   ImGui::PopStyleColor();
    ImGui::PopFont();
    ImGui::EndChild();
+   ImGui::PopStyleVar();
    ImGui::PopID();
 }
 

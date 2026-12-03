@@ -198,7 +198,37 @@ namespace
       return result;
    }
 
-   // Parses a '{ key: value, ...}' flow mapping into its entries (values plain or double quoted)
+   // Finds the next top-level occurrence of a character in a flow mapping, ignoring double quoted
+   // strings and nested arrays/maps. Returns string::npos when absent
+   size_t FindFlowChar(const string &text, const size_t start, const char wanted)
+   {
+      bool inDouble = false;
+      int depth = 0;
+      for (size_t i = start; i < text.size(); i++)
+      {
+         const char c = text[i];
+         if (inDouble)
+         {
+            if (c == '\\')
+               i++;
+            else if (c == '"')
+               inDouble = false;
+            continue;
+         }
+         if (c == '"')
+            inDouble = true;
+         else if (c == '[' || c == '{')
+            depth++;
+         else if (c == ']' || c == '}')
+            depth--;
+         else if (c == wanted && depth == 0)
+            return i;
+      }
+      return string::npos;
+   }
+
+   // Parses a '{ key: value, ...}' flow mapping into its entries (values plain or double quoted,
+   // commas and colons inside nested arrays/maps or double quotes being part of the values)
    vector<std::pair<string, string>> ParseFlowMap(const string &value)
    {
       vector<std::pair<string, string>> entries;
@@ -207,13 +237,13 @@ namespace
          return entries;
       const string inner = trimmed.substr(1, trimmed.size() - 2);
       size_t start = 0;
-      while (start < inner.size())
+      while (start <= inner.size())
       {
-         const size_t comma = inner.find(',', start);
+         const size_t comma = FindFlowChar(inner, start, ',');
          const string item = Trimmed(inner.substr(start, comma == string::npos ? string::npos : comma - start));
          if (!item.empty())
          {
-            const size_t colon = item.find(':');
+            const size_t colon = FindFlowChar(item, 0, ':');
             if (colon != string::npos)
                entries.emplace_back(Trimmed(item.substr(0, colon)), Unquoted(Trimmed(item.substr(colon + 1))));
          }
@@ -222,6 +252,108 @@ namespace
          start = comma + 1;
       }
       return entries;
+   }
+
+   bool ParseBool(const string &value, bool &result)
+   {
+      const string trimmed = Trimmed(value);
+      if (trimmed == "true"s)
+      {
+         result = true;
+         return true;
+      }
+      if (trimmed == "false"s)
+      {
+         result = false;
+         return true;
+      }
+      return false;
+   }
+
+   // Parses a normalized RGBA color: '[r, g, b]' or '[r, g, b, a]', all components in the 0..1 range
+   bool ParseColor(const string &value, FrontendTheme::Color &color)
+   {
+      vector<float> components;
+      if (!ParseFloatArray(value, components) || (components.size() != 3 && components.size() != 4))
+         return false;
+      for (const float component : components)
+         if (!std::isfinite(component) || component < 0.f || component > 1.f)
+            return false;
+      color = { components[0], components[1], components[2], components.size() == 4 ? components[3] : 1.f };
+      return true;
+   }
+
+   // Parses padding in canvas height fractions: a scalar, '[x, y]' or '[left, top, right, bottom]',
+   // stored as left/top/right/bottom
+   bool ParsePadding(const string &value, std::array<float, 4> &padding)
+   {
+      vector<float> numbers;
+      if (ParseFloatArray(value, numbers))
+      {
+         if (numbers.size() != 1 && numbers.size() != 2 && numbers.size() != 4)
+            return false;
+      }
+      else
+      {
+         float scalar;
+         if (!TryParseFloat(value, scalar))
+            return false;
+         numbers = { scalar };
+      }
+      for (const float number : numbers)
+         if (!std::isfinite(number) || number < 0.f)
+            return false;
+      if (numbers.size() == 1)
+         padding = { numbers[0], numbers[0], numbers[0], numbers[0] };
+      else if (numbers.size() == 2)
+         padding = { numbers[0], numbers[1], numbers[0], numbers[1] };
+      else
+         padding = { numbers[0], numbers[1], numbers[2], numbers[3] };
+      return true;
+   }
+
+   // Parses a markdown role style flow mapping: '{ file: font.ttf, scale: 1.2, color: [..], separator: true }'
+   bool ParseTextStyle(const string &value, FrontendTheme::TextStyle &style)
+   {
+      const string trimmed = Trimmed(value);
+      if (trimmed.size() < 2 || trimmed.front() != '{' || trimmed.back() != '}')
+         return false;
+      for (const auto &[key, val] : ParseFlowMap(value))
+      {
+         if (key == "file"s)
+            style.fontFile = val;
+         else if (key == "scale"s)
+         {
+            float scale;
+            if (!TryParseFloat(val, scale) || !std::isfinite(scale) || scale <= 0.f)
+               return false;
+            style.scale = scale;
+         }
+         else if (key == "color"s)
+         {
+            FrontendTheme::Color color;
+            if (!ParseColor(val, color))
+               return false;
+            style.color = color;
+         }
+         else if (key == "separator"s)
+         {
+            bool separator;
+            if (!ParseBool(val, separator))
+               return false;
+            style.separator = separator;
+         }
+         else if (key == "underline"s)
+         {
+            bool underline;
+            if (!ParseBool(val, underline))
+               return false;
+            style.underline = underline;
+         }
+         else
+            return false;
+      }
+      return true;
    }
 }
 
@@ -498,6 +630,38 @@ bool FrontendTheme::ParseLayout(const string &yaml, Layout &layout)
          else
             parseFont(value, current.list.fontFile, current.list.fontSize);
       }
+      else if (current.type == Element::Type::Text && (key == "color"s || key == "background"s))
+      {
+         Color color;
+         if (!ParseColor(value, color))
+            fail(key + " must be a normalized '[r, g, b]' or '[r, g, b, a]' color");
+         else if (key == "color"s)
+            current.text.color = color;
+         else
+            current.text.background = color;
+      }
+      else if (current.type == Element::Type::Text && key == "padding"s)
+      {
+         if (!ParsePadding(value, current.text.padding))
+            fail("padding must be a number, '[x, y]' or '[left, top, right, bottom]' in canvas height fractions");
+      }
+      else if (current.type == Element::Type::Text && (key == "emphasis"s || key == "strong"s || key == "link"s || key == "h1"s || key == "h2"s || key == "h3"s))
+      {
+         TextStyle *style = nullptr;
+         if (key == "emphasis"s)
+            style = &current.text.emphasis;
+         else if (key == "strong"s)
+            style = &current.text.strong;
+         else if (key == "link"s)
+            style = &current.text.link;
+         else
+            style = &current.text.headings[key == "h1"s ? 0 : key == "h2"s ? 1 : 2];
+         TextStyle parsedStyle;
+         if (!ParseTextStyle(value, parsedStyle))
+            fail(key + " must be a '{ file: font.ttf, scale: 1.0, color: [r, g, b, a] }' style mapping");
+         else
+            *style = parsedStyle;
+      }
       else if (current.type == Element::Type::Wheel && key == "band"s)
       {
          if (value.empty())
@@ -552,6 +716,99 @@ bool FrontendTheme::ParseLayout(const string &yaml, Layout &layout)
       return false;
    }
    return true;
+}
+
+namespace
+{
+   // Finds the conditional block close matching the opening token at contentStart - 1, accounting
+   // for nested conditional blocks. On success, contentEnd is the opening brace of the matching
+   // close token and afterClose the position following it
+   bool FindConditionalClose(const string &text, const size_t contentStart, const string &key, size_t &contentEnd, size_t &afterClose)
+   {
+      vector<string> stack { key };
+      size_t pos = contentStart;
+      while (pos < text.size())
+      {
+         const size_t open = text.find('{', pos);
+         if (open == string::npos)
+            return false;
+         const size_t close = text.find('}', open + 1);
+         if (close == string::npos)
+            return false;
+         const string token = text.substr(open + 1, close - open - 1);
+         if (token.starts_with('#') && token.size() > 1)
+            stack.push_back(token.substr(1));
+         else if (token.starts_with('/') && token.size() > 1)
+         {
+            if (stack.back() != token.substr(1))
+               return false;
+            stack.pop_back();
+            if (stack.empty())
+            {
+               contentEnd = open;
+               afterClose = close + 1;
+               return true;
+            }
+         }
+         pos = close + 1;
+      }
+      return false;
+   }
+}
+
+string FrontendTheme::ExpandTextTemplate(const string &text, const std::function<bool(const string &key, string &value)> &resolve)
+{
+   string result;
+   size_t pos = 0;
+   while (pos < text.size())
+   {
+      const size_t open = text.find('{', pos);
+      if (open == string::npos)
+      {
+         result += text.substr(pos);
+         break;
+      }
+      const size_t close = text.find('}', open + 1);
+      if (close == string::npos)
+      {
+         result += text.substr(pos);
+         break;
+      }
+      result += text.substr(pos, open - pos);
+      const string token = text.substr(open + 1, close - open - 1);
+      if (token.starts_with('#') && token.size() > 1)
+      {
+         const string key = token.substr(1);
+         size_t contentEnd, afterClose;
+         if (!FindConditionalClose(text, close + 1, key, contentEnd, afterClose))
+         {
+            // Malformed conditional opening: preserve the token itself, then keep expanding what follows
+            result += text.substr(open, close - open + 1);
+            pos = close + 1;
+            continue;
+         }
+         string value;
+         if (resolve(key, value) && !value.empty())
+            result += ExpandTextTemplate(text.substr(close + 1, contentEnd - close - 1), resolve);
+         pos = afterClose;
+      }
+      else if (token.starts_with('/') && token.size() > 1)
+      {
+         // Unmatched conditional close: preserve it literally
+         result += text.substr(open, close - open + 1);
+         pos = close + 1;
+      }
+      else
+      {
+         string value;
+         if (resolve(token, value))
+            result += value;
+         else
+            result += text.substr(open, close - open + 1);
+         pos = close + 1;
+      }
+   }
+   return result;
 }
 
 std::pair<float, float> FrontendTheme::EvalWheelBand(const WheelElement &wheel, const float x)
