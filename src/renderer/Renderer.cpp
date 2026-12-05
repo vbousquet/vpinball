@@ -486,15 +486,11 @@ Renderer::~Renderer()
    m_ballTrailMeshBuffer = nullptr;
    delete m_tonemapLUT;
 #if defined(ENABLE_BGFX)
+   // The pool, transmittance and page table textures are owned by their samplers: no explicit destroy
    m_vsmPoolSampler = nullptr;
    m_vsmTransSampler = nullptr;
    m_vsmPageTableSampler = nullptr;
-   if (bgfx::isValid(m_vsmPoolTex))
-      bgfx::destroy(m_vsmPoolTex);
-   if (bgfx::isValid(m_vsmTransTex))
-      bgfx::destroy(m_vsmTransTex);
-   if (bgfx::isValid(m_vsmPageTableTex))
-      bgfx::destroy(m_vsmPageTableTex);
+   m_vsmPoolTex = m_vsmTransTex = m_vsmPageTableTex = BGFX_INVALID_HANDLE;
 #endif
    for (int window = 0; window <= VPXWindowId::VPXWINDOW_Topper; window++)
       m_ancillaryWndHdrRT[window] = nullptr;
@@ -1404,8 +1400,7 @@ void Renderer::CreateVSMPagePoolTargets()
 {
    if (!bgfx::isValid(m_vsmPoolTex) || m_vsmPoolTexLayers != m_vsmPoolPages)
    {
-      if (bgfx::isValid(m_vsmPoolTex))
-         bgfx::destroy(m_vsmPoolTex);
+      // The old pool texture is owned by its sampler (destroyed with it, once the frames that sample it are done): no explicit destroy
       m_vsmPoolTex = bgfx::createTexture2D(VSM::PAGE_DIM, VSM::PAGE_DIM, false, static_cast<uint16_t>(m_vsmPoolPages), bgfx::TextureFormat::D32F, BGFX_TEXTURE_RT);
       bgfx::setName(m_vsmPoolTex, "VSM Page Pool");
       m_vsmPoolTexLayers = m_vsmPoolPages;
@@ -1415,9 +1410,7 @@ void Renderer::CreateVSMPagePoolTargets()
       m_vsmPoolSampler = std::make_shared<Sampler>(m_renderDevice, "VSM Page Pool"s, SurfaceType::RT_DEFAULT, m_vsmPoolTex, bgfx::TextureFormat::D32F, VSM::PAGE_DIM, VSM::PAGE_DIM, true);
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_vsm_pool, m_vsmPoolSampler);
       // Transmittance layer of each page (cleared with the page: no translucent caster = absorbance 0)
-      m_vsmTransSampler = nullptr;
-      if (bgfx::isValid(m_vsmTransTex))
-         bgfx::destroy(m_vsmTransTex);
+      m_vsmTransSampler = nullptr; // owns m_vsmTransTex
       m_vsmTransTex = bgfx::createTexture2D(VSM::PAGE_DIM, VSM::PAGE_DIM, false, static_cast<uint16_t>(m_vsmPoolPages), bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT);
       bgfx::setName(m_vsmTransTex, "VSM Page Transmittance");
       m_vsmTransSampler
