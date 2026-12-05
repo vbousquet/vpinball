@@ -2060,6 +2060,9 @@ void Renderer::UpdateVirtualShadowMaps()
          view->m_mvp.SetView(eye, job.view);
          view->m_mvp.SetProj(eye, job.proj);
       }
+      // The matrices just set are the playfield ones: else, when the previous page (or the scene before the first) ended on a room
+      // space part, the room space casters of this page would skip SetSpaceReference and draw with the playfield matrices
+      view->m_mvpSpaceReference = PartGroupData::SpaceReference::Playfield;
       m_render_mask = SHADOW_MAP | (job.dynamicTier ? 0u : static_cast<unsigned int>(STATIC_ONLY));
       for (const Caster& caster : casters)
          RenderItem(caster.part, true);
