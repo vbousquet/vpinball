@@ -181,13 +181,19 @@ float pbr_vsm_fetch(const int idx, const vec2 luv)
 // Coloured transmittance of the translucent casters (printed and clear plastics) between the light and a receiver: the
 // page holds the strongest absorbance per channel and the nearness (1 - normalized linear depth) of the nearest
 // translucent caster, so receivers behind it get the plastic's colour while those in front of it (or none) stay white
-vec3 pbr_vsm_tint(const int idx, const vec2 luv, const float receiverNearness)
+vec3 pbr_vsm_tint(const int idx, const vec2 luvTop, const float receiverNearness)
 {
    if (idx < 0)
       return vec3_splat(1.0);
    const float phys = texelFetch(tex_vsm_pagetables, ivec2(idx & 511, idx >> 9), 0).x;
    if (phys <= 0.0)
       return vec3_splat(1.0);
+   // luvTop is the page's top-down uv; the page texel v flips on bottom-left-origin render targets (as in pbr_vsm_depth)
+   #if TEX_V_IS_UP
+   const vec2 luv = vec2(luvTop.x, 1.0 - luvTop.y);
+   #else
+   const vec2 luv = luvTop;
+   #endif
    const vec4 t = texture2DArrayLod(tex_vsm_trans, vec3(luv, phys - 1.0), 0.0);
    return receiverNearness < t.a ? vec3_splat(1.0) - t.rgb : vec3_splat(1.0);
 }
