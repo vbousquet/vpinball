@@ -173,6 +173,9 @@ void ConvertToPBRModal::Apply()
          l->m_d.m_shadows = sel == 0 ? PBRSuggestShadowMode(l->GetCurrentHeight(), l->m_d.m_falloff, table->m_glassTopHeight, m_insertRange) : tiers[sel - 1];
          l->m_d.m_type = LightType::PBR;
          l->m_d.m_intensity *= m_intensityScale;
+         // Fade speeds are intensity per ms (a fade lasts intensity / speed ms): scaled with the intensity, each fade keeps its length
+         l->m_d.m_fadeSpeedUp *= m_intensityScale;
+         l->m_d.m_fadeSpeedDown *= m_intensityScale;
          nLight++;
       }
    m_editor.m_undo.EndUndo();

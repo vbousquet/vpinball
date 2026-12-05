@@ -486,15 +486,11 @@ Renderer::~Renderer()
    m_ballTrailMeshBuffer = nullptr;
    delete m_tonemapLUT;
 #if defined(ENABLE_BGFX)
+   // The pool, transmittance and page table textures are owned by their samplers: no explicit destroy
    m_vsmPoolSampler = nullptr;
    m_vsmTransSampler = nullptr;
    m_vsmPageTableSampler = nullptr;
-   if (bgfx::isValid(m_vsmPoolTex))
-      bgfx::destroy(m_vsmPoolTex);
-   if (bgfx::isValid(m_vsmTransTex))
-      bgfx::destroy(m_vsmTransTex);
-   if (bgfx::isValid(m_vsmPageTableTex))
-      bgfx::destroy(m_vsmPageTableTex);
+   m_vsmPoolTex = m_vsmTransTex = m_vsmPageTableTex = BGFX_INVALID_HANDLE;
 #endif
    for (int window = 0; window <= VPXWindowId::VPXWINDOW_Topper; window++)
       m_ancillaryWndHdrRT[window] = nullptr;
@@ -1404,8 +1400,7 @@ void Renderer::CreateVSMPagePoolTargets()
 {
    if (!bgfx::isValid(m_vsmPoolTex) || m_vsmPoolTexLayers != m_vsmPoolPages)
    {
-      if (bgfx::isValid(m_vsmPoolTex))
-         bgfx::destroy(m_vsmPoolTex);
+      // The old pool texture is owned by its sampler (destroyed with it, once the frames that sample it are done): no explicit destroy
       m_vsmPoolTex = bgfx::createTexture2D(VSM::PAGE_DIM, VSM::PAGE_DIM, false, static_cast<uint16_t>(m_vsmPoolPages), bgfx::TextureFormat::D32F, BGFX_TEXTURE_RT);
       bgfx::setName(m_vsmPoolTex, "VSM Page Pool");
       m_vsmPoolTexLayers = m_vsmPoolPages;
@@ -1415,9 +1410,7 @@ void Renderer::CreateVSMPagePoolTargets()
       m_vsmPoolSampler = std::make_shared<Sampler>(m_renderDevice, "VSM Page Pool"s, SurfaceType::RT_DEFAULT, m_vsmPoolTex, bgfx::TextureFormat::D32F, VSM::PAGE_DIM, VSM::PAGE_DIM, true);
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_vsm_pool, m_vsmPoolSampler);
       // Transmittance layer of each page (cleared with the page: no translucent caster = absorbance 0)
-      m_vsmTransSampler = nullptr;
-      if (bgfx::isValid(m_vsmTransTex))
-         bgfx::destroy(m_vsmTransTex);
+      m_vsmTransSampler = nullptr; // owns m_vsmTransTex
       m_vsmTransTex = bgfx::createTexture2D(VSM::PAGE_DIM, VSM::PAGE_DIM, false, static_cast<uint16_t>(m_vsmPoolPages), bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT);
       bgfx::setName(m_vsmTransTex, "VSM Page Transmittance");
       m_vsmTransSampler
@@ -1544,6 +1537,28 @@ Vertex3Ds Renderer::GetShadowCasterBoundsMin(IEditable* const part, Vertex3Ds& b
    return boundsMin;
 }
 
+// The visibility flags that gate what a caster draws in the shadow pass (mirrors the parts' SHADOW_MAP branches), one bit each
+static uint8_t ShadowCasterShown(const IEditable* const part)
+{
+   switch (part->GetItemType())
+   {
+   case eItemSurface:
+   {
+      const Surface* const s = static_cast<const Surface*>(part);
+      return (s->m_d.m_visible ? 1 : 0) | (s->m_d.m_sideVisible ? 2 : 0) | (s->m_d.m_topBottomVisible ? 4 : 0) | (s->IsDropped() ? 8 : 0);
+   }
+   case eItemRamp: return static_cast<const Ramp*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemPrimitive: return static_cast<const Primitive*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemRubber: return static_cast<const Rubber*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemBumper:
+   {
+      const BumperData& d = static_cast<const Bumper*>(part)->m_d;
+      return (d.m_baseVisible ? 1 : 0) | (d.m_capVisible ? 2 : 0) | (d.m_skirtVisible ? 4 : 0) | (d.m_ringVisible ? 8 : 0);
+   }
+   default: return 1;
+   }
+}
+
 // Mirrors each caster part's SHADOW_MAP branch gating: true when the part draws under
 // SHADOW_MAP|STATIC_ONLY (static geometry), false when it only draws for dynamic-tier lights.
 bool Renderer::IsStaticShadowCaster(const IEditable* const part) const
@@ -1619,11 +1634,19 @@ void Renderer::UpdateVirtualShadowMaps()
    {
       IEditable* part;
       bool isStatic;
+      bool toggled; // a static caster that the script showed, hid or dropped since the last frame: its pages re-render
       Vertex3Ds boundsMin, boundsMax;
    };
    vector<Caster> casters;
-   for (IEditable* const part : m_table->GetParts())
+   // Static pages render once (until a rebake): a static caster that the script shows, hides or drops dirties the pages it
+   // covers, for every light, like a dynamic caster does each frame for dynamic-tier lights
+   const vector<IEditable*>& parts = m_table->GetParts();
+   const bool compareShown = m_vsmCasterShown.size() == parts.size();
+   m_vsmCasterShown.resize(parts.size());
+   bool casterToggled = false;
+   for (size_t i = 0; i < parts.size(); i++)
    {
+      IEditable* const part = parts[i];
       switch (part->GetItemType())
       {
       case eItemPrimitive:
@@ -1638,12 +1661,19 @@ void Renderer::UpdateVirtualShadowMaps()
       case eItemPlunger:
       case eItemTrigger:
       {
+         const bool isStatic = IsStaticShadowCaster(part);
+         const uint8_t shown = ShadowCasterShown(part);
+         const bool toggled = isStatic && compareShown && m_vsmCasterShown[i] != shown;
+         m_vsmCasterShown[i] = shown;
+         casterToggled |= toggled;
          // Invisible walls never draw in the shadow pass (see Surface::Render): keep their whole-table bounds from marking pages
-         if (part->GetItemType() == eItemSurface && !static_cast<const Surface*>(part)->m_d.m_sideVisible && !static_cast<const Surface*>(part)->m_d.m_topBottomVisible)
+         // (unless just hidden: its pages re-render without it)
+         if (!toggled && part->GetItemType() == eItemSurface && !static_cast<const Surface*>(part)->m_d.m_sideVisible && !static_cast<const Surface*>(part)->m_d.m_topBottomVisible)
             break;
          Caster c;
          c.part = part;
-         c.isStatic = IsStaticShadowCaster(part);
+         c.isStatic = isStatic;
+         c.toggled = toggled;
          c.boundsMin = GetShadowCasterBoundsMin(part, c.boundsMax);
          casters.push_back(c);
          break;
@@ -1729,7 +1759,8 @@ void Renderer::UpdateVirtualShadowMaps()
             for (int vp = 0; vp < m.EntryCount() && warm; vp++)
                warm = !m.needed[vp] || (m.phys[vp] != 0 && !m.dirty[vp]);
          }
-         if (holds && (warm || m_vsmPool.FreeCount() < warmFreePages))
+         // (a caster toggle sends a parked light through the regular path once, to dirty the pages it covers)
+         if (holds && !casterToggled && (warm || m_vsmPool.FreeCount() < warmFreePages))
          {
             indexUsed[held] = true; // parked: index and pages kept, nothing rendered or touched (evictable under pressure)
             continue;
@@ -1778,6 +1809,7 @@ void Renderer::UpdateVirtualShadowMaps()
       VSM::LightMap& map = m_vsmLights[index];
       map.ptBase = index * VSM::PAGETABLE_STRIDE;
 
+      bool mapReset = false; // a fresh map (new owner of the slot, light moved, ...): its page-table rows are rewritten below
       // Ortho (scene) layout requires the light above the glass top; near lights take the cube layout
       Matrix3D lightView;
       Matrix3D lightProj;
@@ -1834,6 +1866,7 @@ void Renderer::UpdateVirtualShadowMaps()
                   m_vsmPool.Free(phys - 1);
             map.Reset(VSM::LAYOUT_ORTHO, gridW, gridH);
             map.ptBase = index * VSM::PAGETABLE_STRIDE;
+            mapReset = true;
             light->m_pbrShadowBakedPos = lPos;
             light->m_pbrShadowBakedFalloff = light->m_d.m_falloff;
             light->m_pbrShadowBakedSlot = index;
@@ -1857,7 +1890,7 @@ void Renderer::UpdateVirtualShadowMaps()
             // is clipped to the page grid
             const int dilate = 1 + (int)ceilf(0.02f * std::max(gridW, gridH));
             VSM::MarkOrthoPages(view, l, r, b, t, caster.boundsMin, caster.boundsMax, gridW, gridH, dilate, markTmp.data());
-            const bool dynDirty = dynamicTier && !caster.isStatic;
+            const bool dynDirty = (dynamicTier && !caster.isStatic) || caster.toggled;
             for (int i = 0; i < (int)map.needed.size(); i++)
             {
                map.needed[i] |= markTmp[i];
@@ -1881,6 +1914,7 @@ void Renderer::UpdateVirtualShadowMaps()
                   m_vsmPool.Free(phys - 1);
             map.Reset(VSM::LAYOUT_CUBE, VSM::CUBE_FACE_GRID, VSM::CUBE_FACE_GRID);
             map.ptBase = index * VSM::PAGETABLE_STRIDE;
+            mapReset = true;
             light->m_pbrShadowBakedPos = lPos;
             light->m_pbrShadowBakedFalloff = light->m_d.m_falloff;
             light->m_pbrShadowBakedSlot = index;
@@ -1897,7 +1931,7 @@ void Renderer::UpdateVirtualShadowMaps()
             // Same PCF bleed as the ortho maps: taps reach up to 8/(grid*PAGE_DIM) of a face
             // (see fs_pbr filterRadius clamp), under a page, so one page ring covers it
             VSM::MarkCubePages(lPos, zNear, caster.boundsMin, caster.boundsMax, VSM::CUBE_FACE_GRID, 1, markTmp.data());
-            const bool dynDirty = dynamicTier && !caster.isStatic;
+            const bool dynDirty = (dynamicTier && !caster.isStatic) || caster.toggled;
             for (int i = 0; i < (int)map.needed.size(); i++)
             {
                map.needed[i] |= markTmp[i];
@@ -1908,7 +1942,9 @@ void Renderer::UpdateVirtualShadowMaps()
       }
 
       // Alloc/free against the marked coverage, then enqueue the dirty pages
-      bool ptChanged = false;
+      // A fresh map rewrites its slot's rows even with no page needed: else a new owner without casters in range would read the
+      // previous owner's entries (layers since freed, maybe another light's now: a ghost shadow)
+      bool ptChanged = mapReset;
       for (int vp = 0; vp < map.EntryCount(); vp++)
       {
          if (map.needed[vp] && map.phys[vp] == 0)
@@ -2024,6 +2060,9 @@ void Renderer::UpdateVirtualShadowMaps()
          view->m_mvp.SetView(eye, job.view);
          view->m_mvp.SetProj(eye, job.proj);
       }
+      // The matrices just set are the playfield ones: else, when the previous page (or the scene before the first) ended on a room
+      // space part, the room space casters of this page would skip SetSpaceReference and draw with the playfield matrices
+      view->m_mvpSpaceReference = PartGroupData::SpaceReference::Playfield;
       m_render_mask = SHADOW_MAP | (job.dynamicTier ? 0u : static_cast<unsigned int>(STATIC_ONLY));
       for (const Caster& caster : casters)
          RenderItem(caster.part, true);

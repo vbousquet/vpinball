@@ -181,13 +181,19 @@ float pbr_vsm_fetch(const int idx, const vec2 luv)
 // Coloured transmittance of the translucent casters (printed and clear plastics) between the light and a receiver: the
 // page holds the strongest absorbance per channel and the nearness (1 - normalized linear depth) of the nearest
 // translucent caster, so receivers behind it get the plastic's colour while those in front of it (or none) stay white
-vec3 pbr_vsm_tint(const int idx, const vec2 luv, const float receiverNearness)
+vec3 pbr_vsm_tint(const int idx, const vec2 luvTop, const float receiverNearness)
 {
    if (idx < 0)
       return vec3_splat(1.0);
    const float phys = texelFetch(tex_vsm_pagetables, ivec2(idx & 511, idx >> 9), 0).x;
    if (phys <= 0.0)
       return vec3_splat(1.0);
+   // luvTop is the page's top-down uv; the page texel v flips on bottom-left-origin render targets (as in pbr_vsm_depth)
+   #if TEX_V_IS_UP
+   const vec2 luv = vec2(luvTop.x, 1.0 - luvTop.y);
+   #else
+   const vec2 luv = luvTop;
+   #endif
    const vec4 t = texture2DArrayLod(tex_vsm_trans, vec3(luv, phys - 1.0), 0.0);
    return receiverNearness < t.a ? vec3_splat(1.0) - t.rgb : vec3_splat(1.0);
 }
@@ -309,7 +315,11 @@ vec4 pbr_probe_specular(const vec3 wPos, const vec2 suv, const float roughness, 
    float wSum = 0.0;
    BRANCH if (pbrProbeParams.x > 0.0)
    {
-      const float d = max(dot(pbrProbes0.xyz, wPos) + pbrProbes0.w, 0.0);
+      // Signed distance to the plane. A fragment behind the mirror (under the playfield, seen through a cut-out or in an editor view) sees
+      // nothing of the probe: full weight down to 1 VPU below the plane (parts sunk a hair to avoid z-fighting), then a fade to 0 at 3 VPU.
+      // Clamped to 0 alone, such a fragment took the probe at full weight and showed whatever the probe held at its pixel, mostly the cleared black
+      const float sd = dot(pbrProbes0.xyz, wPos) + pbrProbes0.w;
+      const float d = max(sd, 0.0);
       // Parallax reprojection: the probe is only a flat mirror for fragments on its plane.
       // Mirror the fragment about the plane and reproject it in screen space to sample the
       // probe at the direction of the actual mirror ray (degenerates to suv at d = 0)
@@ -322,14 +332,15 @@ vec4 pbr_probe_specular(const vec3 wPos, const vec2 suv, const float roughness, 
       #endif
       // Fade at the probe frustum border (and behind the mirrored camera): no valid content there
       const float inFrustum = saturate(min(uv.x, min(uv.y, min(1.0 - uv.x, 1.0 - uv.y))) * 16.0);
-      const float w = saturate(1.0 - d / pbrProbeParams.x) * inFrustum;
+      const float w = saturate(1.0 - d / pbrProbeParams.x) * saturate(1.0 + (sd + 1.0) * 0.5) * inFrustum;
       const vec4 t = texStereoLod(tex_pbr_probe0, uv, roughness * pbrProbeLods.x);
       Lp += w * t.rgb;
       wSum += alphaCoverage ? w * t.a : w;
    }
    BRANCH if (pbrProbeParams.y > 0.0)
    {
-      const float d = max(dot(pbrProbes1.xyz, wPos) + pbrProbes1.w, 0.0);
+      const float sd = dot(pbrProbes1.xyz, wPos) + pbrProbes1.w;
+      const float d = max(sd, 0.0);
       const vec3 mirrored = wPos - 2.0 * d * pbrProbes1.xyz;
       const vec4 proj = mul(mRotViewProj, vec4(mirrored - cCameraPosWorld, 1.0));
       #if TEX_V_IS_UP
@@ -338,7 +349,7 @@ vec4 pbr_probe_specular(const vec3 wPos, const vec2 suv, const float roughness, 
       const vec2 uv = vec2(0.5, 0.5) + vec2(proj.x, -proj.y) * (0.5 / proj.w);
       #endif
       const float inFrustum = saturate(min(uv.x, min(uv.y, min(1.0 - uv.x, 1.0 - uv.y))) * 16.0);
-      const float w = saturate(1.0 - d / pbrProbeParams.y) * inFrustum;
+      const float w = saturate(1.0 - d / pbrProbeParams.y) * saturate(1.0 + (sd + 1.0) * 0.5) * inFrustum;
       const vec4 t = texStereoLod(tex_pbr_probe1, uv, roughness * pbrProbeLods.y);
       Lp += w * t.rgb;
       wSum += alphaCoverage ? w * t.a : w;
@@ -543,7 +554,8 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNc, const vec3 wNg, const vec3 
       // Shadowed light record: w packs mode (bits 0-3), VSM index + 1 (bits 4-11, 0 = no map),
       // layout (bits 12-15, 0 = ortho, 2 = cube) and the penumbra radius quantized in 0.5 VPU units (bits 16+)
       vec3 shadow = vec3_splat(1.0);
-      const int shadowInfo = int(floor(lRad.w + 0.5));
+      // w is an exact integer below 2^24 (penumbra code <= 255): truncate. floor(w + 0.5) rounds an odd w >= 2^23 up in fp32
+      const int shadowInfo = int(lRad.w);
       const int shadowMode = shadowInfo & 15;
       const int shadowIndex = ((shadowInfo >> 4) & 255) - 1;
       // Read the per-light VSM records in straight-line code: reads nested inside [branch]-hinted
