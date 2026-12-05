@@ -1778,6 +1778,7 @@ void Renderer::UpdateVirtualShadowMaps()
       VSM::LightMap& map = m_vsmLights[index];
       map.ptBase = index * VSM::PAGETABLE_STRIDE;
 
+      bool mapReset = false; // a fresh map (new owner of the slot, light moved, ...): its page-table rows are rewritten below
       // Ortho (scene) layout requires the light above the glass top; near lights take the cube layout
       Matrix3D lightView;
       Matrix3D lightProj;
@@ -1834,6 +1835,7 @@ void Renderer::UpdateVirtualShadowMaps()
                   m_vsmPool.Free(phys - 1);
             map.Reset(VSM::LAYOUT_ORTHO, gridW, gridH);
             map.ptBase = index * VSM::PAGETABLE_STRIDE;
+            mapReset = true;
             light->m_pbrShadowBakedPos = lPos;
             light->m_pbrShadowBakedFalloff = light->m_d.m_falloff;
             light->m_pbrShadowBakedSlot = index;
@@ -1881,6 +1883,7 @@ void Renderer::UpdateVirtualShadowMaps()
                   m_vsmPool.Free(phys - 1);
             map.Reset(VSM::LAYOUT_CUBE, VSM::CUBE_FACE_GRID, VSM::CUBE_FACE_GRID);
             map.ptBase = index * VSM::PAGETABLE_STRIDE;
+            mapReset = true;
             light->m_pbrShadowBakedPos = lPos;
             light->m_pbrShadowBakedFalloff = light->m_d.m_falloff;
             light->m_pbrShadowBakedSlot = index;
@@ -1908,7 +1911,9 @@ void Renderer::UpdateVirtualShadowMaps()
       }
 
       // Alloc/free against the marked coverage, then enqueue the dirty pages
-      bool ptChanged = false;
+      // A fresh map rewrites its slot's rows even with no page needed: else a new owner without casters in range would read the
+      // previous owner's entries (layers since freed, maybe another light's now: a ghost shadow)
+      bool ptChanged = mapReset;
       for (int vp = 0; vp < map.EntryCount(); vp++)
       {
          if (map.needed[vp] && map.phys[vp] == 0)
