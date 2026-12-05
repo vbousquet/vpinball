@@ -132,6 +132,8 @@ public:
        m_d.m_slingshotforce = value * 10.0f;
    }
 
+   bool     IsDropped() const { return m_isDropped; }
+
    bool     StaticRendering() const
    {
       if (m_d.m_droppable)

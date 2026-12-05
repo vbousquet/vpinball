@@ -1537,6 +1537,28 @@ Vertex3Ds Renderer::GetShadowCasterBoundsMin(IEditable* const part, Vertex3Ds& b
    return boundsMin;
 }
 
+// The visibility flags that gate what a caster draws in the shadow pass (mirrors the parts' SHADOW_MAP branches), one bit each
+static uint8_t ShadowCasterShown(const IEditable* const part)
+{
+   switch (part->GetItemType())
+   {
+   case eItemSurface:
+   {
+      const Surface* const s = static_cast<const Surface*>(part);
+      return (s->m_d.m_visible ? 1 : 0) | (s->m_d.m_sideVisible ? 2 : 0) | (s->m_d.m_topBottomVisible ? 4 : 0) | (s->IsDropped() ? 8 : 0);
+   }
+   case eItemRamp: return static_cast<const Ramp*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemPrimitive: return static_cast<const Primitive*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemRubber: return static_cast<const Rubber*>(part)->m_d.m_visible ? 1 : 0;
+   case eItemBumper:
+   {
+      const BumperData& d = static_cast<const Bumper*>(part)->m_d;
+      return (d.m_baseVisible ? 1 : 0) | (d.m_capVisible ? 2 : 0) | (d.m_skirtVisible ? 4 : 0) | (d.m_ringVisible ? 8 : 0);
+   }
+   default: return 1;
+   }
+}
+
 // Mirrors each caster part's SHADOW_MAP branch gating: true when the part draws under
 // SHADOW_MAP|STATIC_ONLY (static geometry), false when it only draws for dynamic-tier lights.
 bool Renderer::IsStaticShadowCaster(const IEditable* const part) const
@@ -1612,11 +1634,19 @@ void Renderer::UpdateVirtualShadowMaps()
    {
       IEditable* part;
       bool isStatic;
+      bool toggled; // a static caster that the script showed, hid or dropped since the last frame: its pages re-render
       Vertex3Ds boundsMin, boundsMax;
    };
    vector<Caster> casters;
-   for (IEditable* const part : m_table->GetParts())
+   // Static pages render once (until a rebake): a static caster that the script shows, hides or drops dirties the pages it
+   // covers, for every light, like a dynamic caster does each frame for dynamic-tier lights
+   const vector<IEditable*>& parts = m_table->GetParts();
+   const bool compareShown = m_vsmCasterShown.size() == parts.size();
+   m_vsmCasterShown.resize(parts.size());
+   bool casterToggled = false;
+   for (size_t i = 0; i < parts.size(); i++)
    {
+      IEditable* const part = parts[i];
       switch (part->GetItemType())
       {
       case eItemPrimitive:
@@ -1631,12 +1661,19 @@ void Renderer::UpdateVirtualShadowMaps()
       case eItemPlunger:
       case eItemTrigger:
       {
+         const bool isStatic = IsStaticShadowCaster(part);
+         const uint8_t shown = ShadowCasterShown(part);
+         const bool toggled = isStatic && compareShown && m_vsmCasterShown[i] != shown;
+         m_vsmCasterShown[i] = shown;
+         casterToggled |= toggled;
          // Invisible walls never draw in the shadow pass (see Surface::Render): keep their whole-table bounds from marking pages
-         if (part->GetItemType() == eItemSurface && !static_cast<const Surface*>(part)->m_d.m_sideVisible && !static_cast<const Surface*>(part)->m_d.m_topBottomVisible)
+         // (unless just hidden: its pages re-render without it)
+         if (!toggled && part->GetItemType() == eItemSurface && !static_cast<const Surface*>(part)->m_d.m_sideVisible && !static_cast<const Surface*>(part)->m_d.m_topBottomVisible)
             break;
          Caster c;
          c.part = part;
-         c.isStatic = IsStaticShadowCaster(part);
+         c.isStatic = isStatic;
+         c.toggled = toggled;
          c.boundsMin = GetShadowCasterBoundsMin(part, c.boundsMax);
          casters.push_back(c);
          break;
@@ -1722,7 +1759,8 @@ void Renderer::UpdateVirtualShadowMaps()
             for (int vp = 0; vp < m.EntryCount() && warm; vp++)
                warm = !m.needed[vp] || (m.phys[vp] != 0 && !m.dirty[vp]);
          }
-         if (holds && (warm || m_vsmPool.FreeCount() < warmFreePages))
+         // (a caster toggle sends a parked light through the regular path once, to dirty the pages it covers)
+         if (holds && !casterToggled && (warm || m_vsmPool.FreeCount() < warmFreePages))
          {
             indexUsed[held] = true; // parked: index and pages kept, nothing rendered or touched (evictable under pressure)
             continue;
@@ -1852,7 +1890,7 @@ void Renderer::UpdateVirtualShadowMaps()
             // is clipped to the page grid
             const int dilate = 1 + (int)ceilf(0.02f * std::max(gridW, gridH));
             VSM::MarkOrthoPages(view, l, r, b, t, caster.boundsMin, caster.boundsMax, gridW, gridH, dilate, markTmp.data());
-            const bool dynDirty = dynamicTier && !caster.isStatic;
+            const bool dynDirty = (dynamicTier && !caster.isStatic) || caster.toggled;
             for (int i = 0; i < (int)map.needed.size(); i++)
             {
                map.needed[i] |= markTmp[i];
@@ -1893,7 +1931,7 @@ void Renderer::UpdateVirtualShadowMaps()
             // Same PCF bleed as the ortho maps: taps reach up to 8/(grid*PAGE_DIM) of a face
             // (see fs_pbr filterRadius clamp), under a page, so one page ring covers it
             VSM::MarkCubePages(lPos, zNear, caster.boundsMin, caster.boundsMax, VSM::CUBE_FACE_GRID, 1, markTmp.data());
-            const bool dynDirty = dynamicTier && !caster.isStatic;
+            const bool dynDirty = (dynamicTier && !caster.isStatic) || caster.toggled;
             for (int i = 0; i < (int)map.needed.size(); i++)
             {
                map.needed[i] |= markTmp[i];
