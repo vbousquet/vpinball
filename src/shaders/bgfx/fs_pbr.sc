@@ -548,7 +548,8 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNc, const vec3 wNg, const vec3 
       // Shadowed light record: w packs mode (bits 0-3), VSM index + 1 (bits 4-11, 0 = no map),
       // layout (bits 12-15, 0 = ortho, 2 = cube) and the penumbra radius quantized in 0.5 VPU units (bits 16+)
       vec3 shadow = vec3_splat(1.0);
-      const int shadowInfo = int(floor(lRad.w + 0.5));
+      // w is an exact integer below 2^24 (penumbra code <= 255): truncate. floor(w + 0.5) rounds an odd w >= 2^23 up in fp32
+      const int shadowInfo = int(lRad.w);
       const int shadowMode = shadowInfo & 15;
       const int shadowIndex = ((shadowInfo >> 4) & 255) - 1;
       // Read the per-light VSM records in straight-line code: reads nested inside [branch]-hinted
