@@ -213,7 +213,7 @@ TEST_CASE("PBR shadow map follows light move [render]")
       if (g_pplayer->m_renderer->IsTemporalAccumulationInProgress() && g_pplayer->m_overall_frames < 512)
          return;
       state->captureRequested = true;
-      g_pplayer->m_renderer->m_renderDevice->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, { state->tmpScreenshotPath },
+      g_pplayer->m_renderer->m_renderDevice->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, {}, { state->tmpScreenshotPath },
          [state](bool success)
          {
             g_pplayer->SetCloseState(Player::CS_STOP_PLAY);
