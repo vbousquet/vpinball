@@ -5226,6 +5226,7 @@ void PinTable::AddMaterial(Material * const pmat)
 void PinTable::RemoveMaterial(Material * const pmat)
 {
    RemoveFromVectorSingle(m_materials, pmat);
+   std::erase_if(m_materialMap, [pmat](const auto &entry) { return entry.second == pmat; }); // The by-name lookup must not keep a freed material (by value: its key may be a name it had before a rename)
 
    delete pmat;
 }
