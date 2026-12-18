@@ -264,6 +264,102 @@ TEST_CASE("Bake UV atlas and receiver rasterization")
    CHECK(rgba[dilated + 3] == 40);
 }
 
+TEST_CASE("Bake receiver rasterization covers thin triangles conservatively")
+{
+   BakeUvLayout uv;
+   uv.success = true;
+   uv.width = 8;
+   uv.height = 8;
+   uv.chartCount = 1;
+
+   auto addVertex = [&uv](const float x, const float y, const float z, const float u, const float v)
+   {
+      BakeUvVertex vertex;
+      vertex.x = x;
+      vertex.y = y;
+      vertex.z = z;
+      vertex.nx = 0.f;
+      vertex.ny = 0.f;
+      vertex.nz = 1.f;
+      vertex.u = u;
+      vertex.v = v;
+      vertex.chartIndex = 0;
+      uv.vertices.push_back(vertex);
+   };
+   addVertex(1.2f, 1.10f, 0.f, 1.2f, 1.10f);
+   addVertex(6.8f, 1.10f, 0.f, 6.8f, 1.10f);
+   addVertex(6.8f, 1.35f, 0.f, 6.8f, 1.35f);
+   addVertex(1.2f, 1.35f, 0.f, 1.2f, 1.35f);
+   uv.indices = { 0, 1, 2, 0, 2, 3 };
+   uv.triMeshIndex = { 0, 0 };
+   uv.triSourceTriangle = { 0, 1 };
+   uv.triScenePartIndex = { 0, 0 };
+   BakeUvMesh mesh;
+   mesh.vertexCount = 4;
+   mesh.indexCount = 6;
+   mesh.chartCount = 1;
+   uv.meshes.push_back(mesh);
+
+   const BakeReceiverSurface surface = BakeSurface::RasterizeReceivers(uv);
+   REQUIRE(surface.success);
+   for (int x = 1; x <= 6; x++)
+      CHECK(surface.coverage[x + 1 * uv.width] == 1);
+   CHECK(surface.coverage[0 + 1 * uv.width] == 0);
+   CHECK(surface.coverage[7 + 1 * uv.width] == 0);
+   CHECK(surface.coverage[4 + 0 * uv.width] == 0);
+   CHECK(surface.coverage[4 + 2 * uv.width] == 0);
+   CHECK(surface.texels[4 + 1 * uv.width].x == doctest::Approx(4.5).epsilon(1e-5));
+   CHECK(surface.texels[4 + 1 * uv.width].y == doctest::Approx(1.35).epsilon(1e-5));
+   CHECK(surface.texels[4 + 1 * uv.width].nz == doctest::Approx(1.0).epsilon(1e-6));
+}
+
+TEST_CASE("Bake conservative edge texels receive adjacent wall occlusion")
+{
+   BakeScene scene;
+   BakeScene::PartSpan strip;
+   strip.name = "ThinStrip";
+   strip.type = eItemPrimitive;
+   strip.stableKey = 1;
+   strip.receiver = true;
+   strip.occluder = false;
+   strip.firstVertex = 0;
+   strip.vertexCount = 4;
+   strip.firstIndex = 0;
+   strip.indexCount = 6;
+   scene.vertices.push_back({ 0.f, -10.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f });
+   scene.vertices.push_back({ 2.f, -10.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f });
+   scene.vertices.push_back({ 2.f, 10.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
+   scene.vertices.push_back({ 0.f, 10.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f });
+   scene.indices.insert(scene.indices.end(), { 0, 1, 2, 0, 2, 3 });
+   scene.triPartIndex.insert(scene.triPartIndex.end(), { 0, 0 });
+   scene.parts.push_back(strip);
+   AppendVerticalWall(scene, 0.f);
+
+   BakeUvLayout uv;
+   uv.success = true;
+   uv.width = 8;
+   uv.height = 24;
+   uv.chartCount = 1;
+   uv.vertices.push_back({ 0.f, -10.f, 0.f, 0.f, 0.f, 1.f, 1.1f, 2.f, 0, 0 });
+   uv.vertices.push_back({ 2.f, -10.f, 0.f, 0.f, 0.f, 1.f, 1.4f, 2.f, 1, 0 });
+   uv.vertices.push_back({ 2.f, 10.f, 0.f, 0.f, 0.f, 1.f, 1.4f, 22.f, 2, 0 });
+   uv.vertices.push_back({ 0.f, 10.f, 0.f, 0.f, 0.f, 1.f, 1.1f, 22.f, 3, 0 });
+   uv.indices = { 0, 1, 2, 0, 2, 3 };
+   uv.triMeshIndex = { 0, 0 };
+   uv.triSourceTriangle = { 0, 1 };
+   uv.triScenePartIndex = { 0, 0 };
+
+   BakeEnvironmentAOOptions options;
+   options.hemisphereSamples = 32;
+   options.threadCount = 1;
+   options.dilationTexels = 0;
+   const BakeEnvironmentAOBake bake = BakeEnvironmentAO::Bake(scene, uv, options);
+   REQUIRE(bake.success);
+   REQUIRE(bake.stats.receiverTexels > 0);
+   CHECK(bake.stats.meanAO < 0.75);
+   CHECK(bake.stats.maxAO < 0.95f);
+}
+
 TEST_CASE("Bake data encoding normalizes bent normals")
 {
    uint8_t encoded[4] = {};

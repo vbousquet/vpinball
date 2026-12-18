@@ -18,7 +18,7 @@ struct BakeReceiverSurface
    string error;
    uint32_t width = 0;
    uint32_t height = 0;
-   vector<uint8_t> coverage; // 1 at texel centers covered by receiver triangles
+   vector<uint8_t> coverage; // 1 at texels covered by receiver triangles (conservative rasterization)
    vector<BakeReceiverTexel> texels;
 };
 
@@ -45,7 +45,7 @@ inline void EncodeBakeDataRGBA(uint8_t *dst, const float visibility, float bx, f
    dst[3] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility, 0.f, 1.f) * 255.f)), 0, 255));
 }
 
-// Rasterize receiver triangles at texel centers, interpolating rest-pose positions/normals.
+// Conservatively rasterize receiver triangles, interpolating rest-pose positions/normals.
 BakeReceiverSurface RasterizeReceivers(const BakeUvLayout &uv);
 
 // Geometry/chart-aware edge-preserving spatial filter for dense RGBA8 bake data (encoded bent

@@ -21,6 +21,82 @@ inline uint32_t HashU32(uint32_t x)
    return x;
 }
 
+inline void BarycentricUV(const double ax, const double ay, const double bx, const double by, const double cx, const double cy, const double px, const double py,
+   double &w0, double &w1, double &w2)
+{
+   const double area = Edge(ax, ay, bx, by, cx, cy);
+   w0 = Edge(bx, by, cx, cy, px, py) / area;
+   w1 = Edge(cx, cy, ax, ay, px, py) / area;
+   w2 = Edge(ax, ay, bx, by, px, py) / area;
+}
+
+inline bool TriangleIntersectsTexel(const double ax, const double ay, const double bx, const double by, const double cx, const double cy, const int x, const int y)
+{
+   const double minU = min(ax, min(bx, cx));
+   const double maxU = max(ax, max(bx, cx));
+   const double minV = min(ay, min(by, cy));
+   const double maxV = max(ay, max(by, cy));
+   if (maxU < static_cast<double>(x) || minU > static_cast<double>(x + 1) || maxV < static_cast<double>(y) || minV > static_cast<double>(y + 1))
+      return false;
+
+   const double xs[3] = { ax, bx, cx };
+   const double ys[3] = { ay, by, cy };
+   const double centerX = static_cast<double>(x) + 0.5;
+   const double centerY = static_cast<double>(y) + 0.5;
+   for (int edge = 0; edge < 3; edge++)
+   {
+      const int next = edge == 2 ? 0 : edge + 1;
+      const double axisX = -(ys[next] - ys[edge]);
+      const double axisY = xs[next] - xs[edge];
+      if (axisX == 0.0 && axisY == 0.0)
+         continue;
+      double minProjection = DBL_MAX;
+      double maxProjection = -DBL_MAX;
+      for (int corner = 0; corner < 3; corner++)
+      {
+         const double projection = xs[corner] * axisX + ys[corner] * axisY;
+         minProjection = min(minProjection, projection);
+         maxProjection = max(maxProjection, projection);
+      }
+      const double centerProjection = centerX * axisX + centerY * axisY;
+      const double boxRadius = 0.5 * (fabs(axisX) + fabs(axisY));
+      if (minProjection > centerProjection + boxRadius || maxProjection < centerProjection - boxRadius)
+         return false;
+   }
+   return true;
+}
+
+inline double ClosestPointOnTriangleUV(const double ax, const double ay, const double bx, const double by, const double cx, const double cy, const double px,
+   const double py, double &w0, double &w1, double &w2)
+{
+   const double xs[3] = { ax, bx, cx };
+   const double ys[3] = { ay, by, cy };
+   double bestDistance2 = DBL_MAX;
+   double qx = ax;
+   double qy = ay;
+   for (int edge = 0; edge < 3; edge++)
+   {
+      const int next = edge == 2 ? 0 : edge + 1;
+      const double ex = xs[next] - xs[edge];
+      const double ey = ys[next] - ys[edge];
+      const double length2 = ex * ex + ey * ey;
+      const double t = length2 > 0.0 ? clamp(((px - xs[edge]) * ex + (py - ys[edge]) * ey) / length2, 0.0, 1.0) : 0.0;
+      const double exx = xs[edge] + ex * t;
+      const double eyy = ys[edge] + ey * t;
+      const double dx = px - exx;
+      const double dy = py - eyy;
+      const double distance2 = dx * dx + dy * dy;
+      if (distance2 < bestDistance2)
+      {
+         bestDistance2 = distance2;
+         qx = exx;
+         qy = eyy;
+      }
+   }
+   BarycentricUV(ax, ay, bx, by, cx, cy, qx, qy, w0, w1, w2);
+   return bestDistance2;
+}
+
 } // namespace
 
 BakeReceiverSurface BakeSurface::RasterizeReceivers(const BakeUvLayout &uv)
@@ -37,6 +113,7 @@ BakeReceiverSurface BakeSurface::RasterizeReceivers(const BakeUvLayout &uv)
       return surface;
    }
 
+   vector<double> bestDistance(pixelCount, DBL_MAX);
    for (uint32_t tri = 0; tri < uv.indices.size() / 3; tri++)
    {
       const BakeUvVertex &a = uv.vertices[uv.indices[3 * tri + 0]];
@@ -45,24 +122,44 @@ BakeReceiverSurface BakeSurface::RasterizeReceivers(const BakeUvLayout &uv)
       const double area = Edge(a.u, a.v, b.u, b.v, c.u, c.v);
       if (fabs(area) < 1e-12)
          continue;
-      const int x0 = std::max(0, static_cast<int>(floor(min(a.u, min(b.u, c.u)))));
-      const int x1 = std::min(static_cast<int>(uv.width) - 1, static_cast<int>(ceil(max(a.u, max(b.u, c.u)))));
-      const int y0 = std::max(0, static_cast<int>(floor(min(a.v, min(b.v, c.v)))));
-      const int y1 = std::min(static_cast<int>(uv.height) - 1, static_cast<int>(ceil(max(a.v, max(b.v, c.v)))));
+
+      const double minU = min(static_cast<double>(a.u), min(static_cast<double>(b.u), static_cast<double>(c.u)));
+      const double maxU = max(static_cast<double>(a.u), max(static_cast<double>(b.u), static_cast<double>(c.u)));
+      const double minV = min(static_cast<double>(a.v), min(static_cast<double>(b.v), static_cast<double>(c.v)));
+      const double maxV = max(static_cast<double>(a.v), max(static_cast<double>(b.v), static_cast<double>(c.v)));
+      const int x0 = std::max(0, static_cast<int>(ceil(minU - 1.0)));
+      const int x1 = std::min(static_cast<int>(uv.width) - 1, static_cast<int>(floor(maxU)));
+      const int y0 = std::max(0, static_cast<int>(ceil(minV - 1.0)));
+      const int y1 = std::min(static_cast<int>(uv.height) - 1, static_cast<int>(floor(maxV)));
       for (int y = y0; y <= y1; y++)
          for (int x = x0; x <= x1; x++)
          {
             const double px = x + 0.5;
             const double py = y + 0.5;
-            const double w0 = Edge(b.u, b.v, c.u, c.v, px, py) / area;
-            const double w1 = Edge(c.u, c.v, a.u, a.v, px, py) / area;
-            const double w2 = Edge(a.u, a.v, b.u, b.v, px, py) / area;
+            double w0, w1, w2;
+            BarycentricUV(a.u, a.v, b.u, b.v, c.u, c.v, px, py, w0, w1, w2);
+            double distance2 = 0.0;
             if (w0 < -1e-7 || w1 < -1e-7 || w2 < -1e-7)
+            {
+               if (!TriangleIntersectsTexel(a.u, a.v, b.u, b.v, c.u, c.v, x, y))
+                  continue;
+               distance2 = ClosestPointOnTriangleUV(a.u, a.v, b.u, b.v, c.u, c.v, px, py, w0, w1, w2);
+            }
+
+            const double cw0 = max(0.0, w0);
+            const double cw1 = max(0.0, w1);
+            const double cw2 = max(0.0, w2);
+            const double weightSum = cw0 + cw1 + cw2;
+            if (weightSum <= 1e-12)
                continue;
-            const float fw0 = static_cast<float>(w0);
-            const float fw1 = static_cast<float>(w1);
-            const float fw2 = static_cast<float>(w2);
             const size_t pixel = static_cast<size_t>(y) * uv.width + x;
+            if (distance2 >= bestDistance[pixel])
+               continue;
+            bestDistance[pixel] = distance2;
+
+            const float fw0 = static_cast<float>(cw0 / weightSum);
+            const float fw1 = static_cast<float>(cw1 / weightSum);
+            const float fw2 = static_cast<float>(cw2 / weightSum);
             BakeReceiverTexel &out = surface.texels[pixel];
             out.x = fw0 * a.x + fw1 * b.x + fw2 * c.x;
             out.y = fw0 * a.y + fw1 * b.y + fw2 * c.y;
