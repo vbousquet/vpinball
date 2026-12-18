@@ -471,6 +471,73 @@ void Bumper::ExportMesh(ObjLoader& loader)
 
 // Ported at: VisualPinball.Engine/VPT/Bumper/BumperMeshGenerator.cs
 
+void Bumper::ExtractRestPoseMesh(vector<ExtractedPart> &parts)
+{
+   parts.clear();
+   const float baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
+   m_fullMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation));
+   m_baseHeight = baseHeight;
+
+   const auto appendIndices = [](vector<uint32_t> &indices, const WORD *const src, const unsigned int count)
+   {
+      indices.reserve(count);
+      for (unsigned int i = 0; i < count; i++)
+         indices.push_back(src[i]);
+   };
+
+   if (m_d.m_baseVisible)
+   {
+      ExtractedPart part;
+      part.part = 0;
+      part.verts.resize(bumperBaseNumVertices);
+      GenerateBaseMesh(part.verts.data());
+      appendIndices(part.indices, bumperBaseIndices, bumperBaseNumIndices);
+      parts.push_back(std::move(part));
+   }
+   if (m_d.m_skirtVisible)
+   {
+      ExtractedPart part;
+      part.part = 1;
+      const Matrix3D socketMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_orientation)) * Matrix3D::MatrixScale(m_d.m_radius, m_d.m_radius, m_d.m_heightScale)
+         * Matrix3D::MatrixTranslate(m_d.m_vCenter.x, m_d.m_vCenter.y, baseHeight + 5.0f);
+      part.verts.resize(bumperSocketNumVertices);
+      for (unsigned int i = 0; i < bumperSocketNumVertices; i++)
+      {
+         const Vertex3Ds pos = socketMatrix * Vertex3Ds(bumperSocket[i].x, bumperSocket[i].y, bumperSocket[i].z);
+         Vertex3Ds n = socketMatrix.MultiplyVectorNoTranslate(Vertex3Ds(bumperSocket[i].nx, bumperSocket[i].ny, bumperSocket[i].nz));
+         n.Normalize();
+         part.verts[i].x = pos.x;
+         part.verts[i].y = pos.y;
+         part.verts[i].z = pos.z;
+         part.verts[i].nx = n.x;
+         part.verts[i].ny = n.y;
+         part.verts[i].nz = n.z;
+         part.verts[i].tu = bumperSocket[i].tu;
+         part.verts[i].tv = bumperSocket[i].tv;
+      }
+      appendIndices(part.indices, bumperSocketIndices, bumperSocketNumIndices);
+      parts.push_back(std::move(part));
+   }
+   if (m_d.m_ringVisible)
+   {
+      ExtractedPart part;
+      part.part = 2;
+      part.verts.resize(bumperRingNumVertices);
+      GenerateRingMesh(part.verts.data());
+      appendIndices(part.indices, bumperRingIndices, bumperRingNumIndices);
+      parts.push_back(std::move(part));
+   }
+   if (m_d.m_capVisible)
+   {
+      ExtractedPart part;
+      part.part = 3;
+      part.verts.resize(bumperCapNumVertices);
+      GenerateCapMesh(part.verts.data());
+      appendIndices(part.indices, bumperCapIndices, bumperCapNumIndices);
+      parts.push_back(std::move(part));
+   }
+}
+
 void Bumper::GenerateBaseMesh(Vertex3D_NoTex2 *buf) const
 {
    const float scalexy = m_d.m_radius;

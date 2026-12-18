@@ -419,6 +419,36 @@ void Primitive::TransformVertices()
    }
 }
 
+void Primitive::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices)
+{
+   verts.clear();
+   indices.clear();
+   if (m_mesh.NumVertices() == 0 || m_mesh.NumIndices() == 0)
+      return;
+
+   Matrix3D fullMatrix = RecalculateMatrices();
+   if (GetReferenceSpace() != PartGroupData::SpaceReference::Playfield)
+      fullMatrix = fullMatrix * m_ptable->GetSceneLayout().GetSpaceToPlayfieldTransform(GetReferenceSpace()).m_transform;
+
+   verts.resize(m_mesh.NumVertices());
+   for (size_t i = 0; i < m_mesh.NumVertices(); i++)
+   {
+      const Vertex3D_NoTex2 &src = m_mesh.m_vertices[i];
+      const Vertex3Ds pos = fullMatrix * src;
+      Vertex3Ds n = fullMatrix.MultiplyVectorNoTranslateNormal(src);
+      n.Normalize();
+      verts[i].x = pos.x;
+      verts[i].y = pos.y;
+      verts[i].z = pos.z;
+      verts[i].nx = n.x;
+      verts[i].ny = n.y;
+      verts[i].nz = n.z;
+      verts[i].tu = src.tu;
+      verts[i].tv = src.tv;
+   }
+   indices.assign(m_mesh.m_indices.begin(), m_mesh.m_indices.end());
+}
+
 void Primitive::GetEditorTriangles(vector<Vertex2D> &triangles) const
 {
    triangles.reserve(m_mesh.NumIndices());

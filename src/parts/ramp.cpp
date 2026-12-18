@@ -2222,6 +2222,114 @@ void Ramp::GenerateRampMesh(Vertex3D_NoTex2 **meshBuf)
    delete[] rgratio;
 }
 
+void Ramp::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indices)
+{
+   verts.clear();
+   indices.clear();
+
+   // Mesh generation uses temporary mutable render state. In particular, PrepareHabitrail
+   // multiplies the vertex/index counts when assembling duplicated wires, while extraction needs
+   // one base wire mesh before applying the same duplication locally. Snapshot and restore that
+   // state so extracting a bake can never change subsequent rendering.
+   const int savedRampVertex = m_rampVertex;
+   const int savedNumVertices = m_numVertices;
+   const int savedNumIndices = m_numIndices;
+   const vector<WORD> savedMeshIndices = m_meshIndices;
+   Vertex3D_NoTex2 *const savedVertBuffer = m_vertBuffer;
+   Vertex3D_NoTex2 *const savedVertBuffer2 = m_vertBuffer2;
+   m_vertBuffer = nullptr;
+   m_vertBuffer2 = nullptr;
+   const auto restoreState = [&]()
+   {
+      delete[] m_vertBuffer;
+      delete[] m_vertBuffer2;
+      m_vertBuffer = savedVertBuffer;
+      m_vertBuffer2 = savedVertBuffer2;
+      m_rampVertex = savedRampVertex;
+      m_numVertices = savedNumVertices;
+      m_numIndices = savedNumIndices;
+      m_meshIndices = savedMeshIndices;
+   };
+
+   if (IsHabitrail())
+   {
+      // Wire mesh assembly replicating PrepareHabitrail: GenerateWireMesh produces one or two
+      // wire tube meshes along the ramp spline, and the per-type assembly duplicates them with
+      // height offsets (lower wires raised 3 units, upper wires at half the wire distance).
+      Vertex3D_NoTex2 *wire1 = nullptr, *wire2 = nullptr;
+      GenerateWireMesh(&wire1, &wire2);
+      if (m_numIndices == 0 || wire1 == nullptr)
+      {
+         delete[] wire1;
+         delete[] wire2;
+         restoreState();
+         return;
+      }
+      int copies;
+      if (m_d.m_type == RampType1Wire)
+         copies = 1;
+      else if (m_d.m_type == RampType2Wire)
+         copies = 2;
+      else if (m_d.m_type == RampType4Wire)
+         copies = 4;
+      else
+         copies = 3; // RampType3WireLeft/Right
+      verts.resize(m_numVertices * copies);
+      for (int c = 0; c < copies; c++)
+      {
+         const Vertex3D_NoTex2 *src;
+         if (m_d.m_type == RampType1Wire)
+            src = wire1;
+         else if (c < 2)
+            src = (c == 0) ? wire1 : wire2;
+         else if (m_d.m_type == RampType4Wire)
+            src = (c == 2) ? wire1 : wire2;
+         else // 3-wire: the upper wire is wire2 for left, wire1 for right
+            src = (m_d.m_type == RampType3WireLeft) ? wire2 : wire1;
+         memcpy(verts.data() + c * m_numVertices, src, m_numVertices * sizeof(Vertex3D_NoTex2));
+         for (int i = 0; i < m_numVertices; i++)
+         {
+            Vertex3D_NoTex2 &v = verts[c * m_numVertices + i];
+            if (c < 2)
+            {
+               if (m_d.m_type != RampType1Wire)
+                  v.z += 3.0f; // lower wires: the ball runs on a flat ramp physically (the 1-wire variant is not raised)
+            }
+            else
+               v.z += m_d.m_wireDistanceY * 0.5f; // upper wires
+         }
+         for (int i = 0; i < m_numIndices; i++)
+            indices.push_back(m_meshIndices[i] + (WORD)(c * m_numVertices));
+      }
+      delete[] wire1;
+      delete[] wire2;
+      restoreState();
+      return;
+   }
+
+   Vertex3D_NoTex2 *buf = nullptr;
+   GenerateRampMesh(&buf);
+   if (buf == nullptr || m_numIndices == 0)
+   {
+      delete[] buf;
+      restoreState();
+      return;
+   }
+   const unsigned int floorIndexCount = (m_rampVertex - 1) * 6;
+   const bool hasWalls = m_d.m_leftwallheightvisible != 0.f || m_d.m_rightwallheightvisible != 0.f;
+   // Buffer layout: floor vertices, then right wall, then left wall; index sections reference
+   // them in the same order, sliced per visibility as the renderer does.
+   const size_t vertCount = (size_t)m_numVertices * (hasWalls ? 3 : 1);
+   verts.assign(buf, buf + vertCount);
+   delete[] buf;
+   indices.insert(indices.end(), m_meshIndices.begin(), m_meshIndices.begin() + floorIndexCount);
+   if (m_d.m_rightwallheightvisible != 0.f)
+      indices.insert(indices.end(), m_meshIndices.begin() + floorIndexCount, m_meshIndices.begin() + floorIndexCount * 2);
+   if (m_d.m_leftwallheightvisible != 0.f)
+      indices.insert(indices.end(), m_meshIndices.begin() + floorIndexCount * 2, m_meshIndices.begin() + floorIndexCount * 3);
+   restoreState();
+}
+
 void Ramp::GenerateVertexBuffer()
 {
    m_dynamicVertexBufferRegenerate = false;

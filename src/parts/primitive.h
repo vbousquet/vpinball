@@ -289,6 +289,9 @@ public:
    void OnMeshVerticesChanged(); // Mesh vertices were edited in place: refresh the cached bounds
    void TransformVertices();
 
+   // Fills 'verts'/'indices' with the render mesh transformed to playfield space, for bake scene extraction.
+   void ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices);
+
    // Fills 'triangles' with 3 consecutive 2D vertices per mesh triangle, in reversed winding order
    // (for top-down editor display). TransformVertices() must have been called beforehand.
    void GetEditorTriangles(vector<Vertex2D> &triangles) const;

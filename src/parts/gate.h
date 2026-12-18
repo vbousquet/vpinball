@@ -99,6 +99,9 @@ public:
 
    GateData m_d;
 
+   // Fills 'verts'/'indices' with the visible static bracket mesh, for bake scene extraction.
+   void ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices);
+
    // V10_9 bracket side plate colliders (units of the gate length): height range relative to the axle
    static constexpr float kBracketBelowAxle = 0.050f;
    static constexpr float kBracketAboveAxle = 0.088f;

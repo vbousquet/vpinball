@@ -1,0 +1,621 @@
+// license:GPLv3+
+
+#include "core/stdafx.h"
+#include "bake/BakeRuntime.h"
+
+#include "ThreadPool.h"
+#include "parts/pintable.h"
+#include "renderer/IndexBuffer.h"
+#include "renderer/MeshBuffer.h"
+#include "renderer/RenderDevice.h"
+#include "renderer/Sampler.h"
+#include "renderer/Shader.h"
+#include "renderer/VertexBuffer.h"
+
+namespace
+{
+
+using Clock = std::chrono::steady_clock;
+
+constexpr uint32_t kAtlasMaxDimension = 2048;
+constexpr uint32_t kHemisphereSamples = 64;
+constexpr uint32_t kSamplesPerChunk = 8;
+constexpr uint32_t kSampleChunks = kHemisphereSamples / kSamplesPerChunk;
+constexpr uint32_t kFixedScale = 65535;
+constexpr float kSurfaceBias = 0.5f;
+constexpr float kMaxRayDistance = 2000.f;
+
+double SecondsSince(const Clock::time_point &start)
+{
+   return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+} // namespace
+
+struct BakeRuntime::PreparedData
+{
+   std::shared_ptr<const BakeScene> scene;
+   std::unique_ptr<BakeBvh> bvh;
+   BakeUvLayout uv;
+   BakeReceiverSurface surface;
+   vector<Vertex3D_NoTex2> gpuVertices;
+   vector<uint32_t> gpuIndices;
+   vector<uint8_t> uvRgb;
+   double extractionSeconds = 0.0;
+   double prepareSeconds = 0.0;
+   bool success = false;
+   string error;
+   std::atomic<bool> done { false };
+};
+
+struct BakeRuntime::BakeWork
+{
+   explicit BakeWork(std::shared_ptr<PreparedData> prepared)
+      : prepared(std::move(prepared))
+      , sums(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+      , counts(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+   {
+      const uint32_t height = this->prepared->uv.height;
+      totalTasks = height * kSampleChunks;
+   }
+
+   std::shared_ptr<PreparedData> prepared;
+   vector<std::atomic<uint32_t>> sums;
+   vector<std::atomic<uint32_t>> counts;
+   uint32_t totalTasks = 0;
+   Clock::time_point start = Clock::now();
+
+   std::atomic<uint32_t> tasksCompleted { 0 };
+   std::atomic<uint64_t> emittedRays { 0 };
+   std::atomic<uint64_t> receiverTexels { 0 };
+   std::atomic<bool> finalDone { false };
+
+   vector<uint8_t> finalAO;
+   std::mutex finalErrorMutex;
+   string finalError;
+   double bakeSeconds = 0.0;
+   float minAO = 1.f;
+   float meanAO = 1.f;
+   float maxAO = 1.f;
+};
+
+namespace
+{
+
+void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::shared_ptr<std::atomic<bool>> cancel)
+{
+   const auto prepareStart = Clock::now();
+   struct ResultAccess
+   {
+      // PreparedData is private to BakeRuntime; preparation is a friend-like local helper through public layout.
+   };
+   (void)sizeof(ResultAccess);
+
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+
+   BakeUvOptions uvOptions;
+   uvOptions.texelsPerUnit = 0.25f;
+   uvOptions.padding = 2;
+   BakeUvLayout uv;
+   for (int attempt = 0; attempt < 4; attempt++)
+   {
+      uv = BakeUV::Generate(*prepared->scene, uvOptions);
+      if (!uv.success)
+         break;
+      if (max(uv.width, uv.height) <= kAtlasMaxDimension)
+         break;
+      const float scale = static_cast<float>(kAtlasMaxDimension) * 0.9f / static_cast<float>(max(uv.width, uv.height));
+      uvOptions.texelsPerUnit *= clamp(scale, 0.35f, 0.9f);
+   }
+
+   if (!uv.success)
+   {
+      prepared->error = uv.error.empty() ? "Bake UV generation failed"s : uv.error;
+      prepared->prepareSeconds = SecondsSince(prepareStart);
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   if (max(uv.width, uv.height) > kAtlasMaxDimension)
+   {
+      prepared->error = "Bake UV atlas exceeds the maximum dimension"s;
+      prepared->prepareSeconds = SecondsSince(prepareStart);
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+
+   prepared->uv = std::move(uv);
+   prepared->surface = BakeSurface::RasterizeReceivers(prepared->uv);
+   if (!prepared->surface.success)
+   {
+      prepared->error = prepared->surface.error.empty() ? "Bake receiver rasterization failed"s : prepared->surface.error;
+      prepared->prepareSeconds = SecondsSince(prepareStart);
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+
+   size_t receiverTexels = 0;
+   for (const uint8_t covered : prepared->surface.coverage)
+      receiverTexels += covered != 0 ? 1 : 0;
+   if (receiverTexels == 0)
+   {
+      prepared->error = "Bake UV atlas contains no receiver texels"s;
+      prepared->prepareSeconds = SecondsSince(prepareStart);
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+
+   prepared->uvRgb = BakeSurface::CreateUvDiagnosticRGB(prepared->uv, prepared->surface);
+   prepared->gpuVertices.reserve(prepared->uv.vertices.size());
+   const float invWidth = prepared->uv.width != 0 ? 1.f / static_cast<float>(prepared->uv.width) : 0.f;
+   const float invHeight = prepared->uv.height != 0 ? 1.f / static_cast<float>(prepared->uv.height) : 0.f;
+   for (const BakeUvVertex &v : prepared->uv.vertices)
+      prepared->gpuVertices.push_back({ v.x, v.y, v.z, v.nx, v.ny, v.nz, v.u * invWidth, v.v * invHeight });
+   prepared->gpuIndices = prepared->uv.indices;
+   prepared->bvh = std::make_unique<BakeBvh>(prepared->scene->vertices, prepared->scene->indices);
+   prepared->success = true;
+   prepared->prepareSeconds = SecondsSince(prepareStart);
+   prepared->done.store(true, std::memory_order_release);
+}
+
+void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+{
+   const BakeReceiverSurface &surface = work->prepared->surface;
+   const size_t pixelCount = surface.coverage.size();
+   vector<uint8_t> raw(pixelCount, 255);
+   for (size_t pixel = 0; pixel < pixelCount; pixel++)
+   {
+      const uint32_t count = work->counts[pixel].load(std::memory_order_relaxed);
+      if (surface.coverage[pixel] == 0 || count == 0)
+         continue;
+      const double visibility = static_cast<double>(work->sums[pixel].load(std::memory_order_relaxed)) / (static_cast<double>(count) * kFixedScale);
+      raw[pixel] = static_cast<uint8_t>(clamp(static_cast<int>(lround(visibility * 255.0)), 0, 255));
+   }
+
+   work->finalAO = BakeSurface::DenoiseAO(raw, surface, 2);
+   BakeSurface::DilateR8(work->finalAO, surface.coverage, surface.width, surface.height, 2);
+
+   double sum = 0.0;
+   uint8_t minValue = 255;
+   uint8_t maxValue = 0;
+   uint64_t covered = 0;
+   for (size_t pixel = 0; pixel < pixelCount; pixel++)
+   {
+      if (surface.coverage[pixel] == 0)
+         continue;
+      const uint8_t v = work->finalAO[pixel];
+      sum += static_cast<double>(v) * (1.0 / 255.0);
+      minValue = min(minValue, v);
+      maxValue = max(maxValue, v);
+      covered++;
+   }
+   work->meanAO = covered != 0 ? static_cast<float>(sum / static_cast<double>(covered)) : 1.f;
+   work->minAO = covered != 0 ? static_cast<float>(minValue) * (1.f / 255.f) : 1.f;
+   work->maxAO = covered != 0 ? static_cast<float>(maxValue) * (1.f / 255.f) : 1.f;
+   work->bakeSeconds = SecondsSince(work->start);
+   work->finalDone.store(true, std::memory_order_release);
+}
+
+void FailBake(std::shared_ptr<BakeRuntime::BakeWork> work, const std::shared_ptr<std::atomic<bool>> &cancel, const string &error)
+{
+   {
+      const std::lock_guard lock(work->finalErrorMutex);
+      if (work->finalError.empty())
+         work->finalError = error;
+   }
+   if (cancel)
+      cancel->store(true, std::memory_order_release);
+   work->finalDone.store(true, std::memory_order_release);
+}
+
+void BakeRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::atomic<bool>> cancel, const uint32_t chunk, const uint32_t y)
+{
+   if (cancel->load(std::memory_order_acquire))
+      return;
+
+   const BakeReceiverSurface &surface = work->prepared->surface;
+   const BakeScene &scene = *work->prepared->scene;
+   const BakeBvh &bvh = *work->prepared->bvh;
+   const uint32_t firstSample = chunk * kSamplesPerChunk;
+   for (uint32_t x = 0; x < surface.width; x++)
+   {
+      const size_t pixel = static_cast<size_t>(y) * surface.width + x;
+      if (surface.coverage[pixel] == 0)
+         continue;
+      const BakeReceiverTexel &texel = surface.texels[pixel];
+      uint32_t rays = 0;
+      const float mean = BakeEnvironmentAO::SampleAOChunk(scene, bvh, texel.x, texel.y, texel.z, texel.nx, texel.ny, texel.nz, kHemisphereSamples, firstSample,
+         kSamplesPerChunk, pixel + 1, kSurfaceBias, kMaxRayDistance, &rays);
+      if (cancel->load(std::memory_order_acquire))
+         return;
+      work->sums[pixel].fetch_add(static_cast<uint32_t>(lroundf(clamp(mean, 0.f, 1.f) * static_cast<float>(rays) * kFixedScale)), std::memory_order_relaxed);
+      work->counts[pixel].fetch_add(rays, std::memory_order_relaxed);
+      work->emittedRays.fetch_add(rays, std::memory_order_relaxed);
+      if (chunk == 0)
+         work->receiverTexels.fetch_add(1, std::memory_order_relaxed);
+   }
+
+   const uint32_t completed = work->tasksCompleted.fetch_add(1, std::memory_order_acq_rel) + 1;
+   if (completed == work->totalTasks && !cancel->load(std::memory_order_acquire))
+   {
+      try
+      {
+         FinishBake(work);
+      }
+      catch (const std::exception &e)
+      {
+         FailBake(work, cancel, e.what());
+      }
+      catch (...)
+      {
+         FailBake(work, cancel, "Bake finalization failed"s);
+      }
+   }
+}
+
+} // namespace
+
+BakeRuntime::BakeRuntime(RenderDevice *renderDevice)
+   : m_renderDevice(renderDevice)
+{
+   const unsigned int hardware = std::thread::hardware_concurrency();
+   const size_t workerCount = clamp(static_cast<int>(hardware / 2), 1, 3);
+   m_pool = std::make_unique<progschj::ThreadPool>(workerCount);
+}
+
+BakeRuntime::~BakeRuntime()
+{
+   Reset();
+   m_pool->wait_until_nothing_in_flight();
+   m_pool.reset();
+}
+
+void BakeRuntime::Invalidate()
+{
+   if (m_cancel)
+      m_cancel->store(true, std::memory_order_release);
+   m_cancel = nullptr;
+   m_prepared = nullptr;
+   m_work = nullptr;
+   m_meshBuffer = nullptr;
+   m_aoSampler = nullptr;
+   m_uvSampler = nullptr;
+   m_finalPublished = false;
+   m_state = State::Debounce;
+   m_stateStart = Clock::now();
+   m_lastPreview = Clock::time_point::min();
+   {
+      const std::lock_guard lock(m_statusMutex);
+      const State previousState = m_status.state;
+      m_status = Status();
+      m_status.state = m_state;
+      if (previousState == State::Error)
+         m_status.state = m_state;
+   }
+}
+
+void BakeRuntime::Reset()
+{
+   Invalidate();
+   m_state = State::Idle;
+   const std::lock_guard lock(m_statusMutex);
+   m_status = Status();
+}
+
+void BakeRuntime::BeginPrepare(PinTable *table)
+{
+   const auto extractionStart = Clock::now();
+   std::unique_ptr<BakeScene> extracted = BakeScene::Extract(table);
+   const double extractionSeconds = SecondsSince(extractionStart);
+   if (extracted == nullptr || extracted->stats.receiverTriangleCount == 0)
+   {
+      m_state = State::Error;
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.error = "No static receiver geometry is available for baking"s;
+      m_status.extractionSeconds = extractionSeconds;
+      return;
+   }
+
+   std::shared_ptr<PreparedData> prepared = std::make_shared<PreparedData>();
+   prepared->scene = std::shared_ptr<const BakeScene>(std::move(extracted));
+   prepared->extractionSeconds = extractionSeconds;
+   m_prepared = prepared;
+   m_cancel = std::make_shared<std::atomic<bool>>(false);
+   std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
+   m_state = State::Preparing;
+   m_stateStart = Clock::now();
+   {
+      const std::lock_guard lock(m_statusMutex);
+      m_status = Status();
+      m_status.state = m_state;
+      m_status.extractionSeconds = extractionSeconds;
+   }
+   PLOGI << "Bake extraction: " << prepared->scene->stats.vertexCount << " vertices, " << prepared->scene->stats.triangleCount << " triangles ("
+         << prepared->scene->stats.receiverTriangleCount << " receiver, " << prepared->scene->stats.occluderTriangleCount << " occluder) in "
+         << extractionSeconds * 1000.0 << " ms";
+   m_pool->enqueue(
+      [prepared, cancel]() mutable
+      {
+         try
+         {
+            PrepareBakeData(prepared, cancel);
+         }
+         catch (const std::exception &e)
+         {
+            prepared->error = e.what();
+            prepared->done.store(true, std::memory_order_release);
+         }
+         catch (...)
+         {
+            prepared->error = "Bake preparation failed"s;
+            prepared->done.store(true, std::memory_order_release);
+         }
+      });
+}
+
+void BakeRuntime::PublishPreparedData()
+{
+   if (!m_prepared->success)
+   {
+      m_state = State::Error;
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.error = m_prepared->error;
+      m_status.extractionSeconds = m_prepared->extractionSeconds;
+      m_status.prepareSeconds = m_prepared->prepareSeconds;
+      return;
+   }
+
+   const uint32_t width = m_prepared->uv.width;
+   const uint32_t height = m_prepared->uv.height;
+   std::shared_ptr<VertexBuffer> vertexBuffer = std::make_shared<VertexBuffer>(m_renderDevice, static_cast<unsigned int>(m_prepared->gpuVertices.size()),
+      reinterpret_cast<const float *>(m_prepared->gpuVertices.data()));
+   std::shared_ptr<IndexBuffer> indexBuffer = std::make_shared<IndexBuffer>(m_renderDevice, m_prepared->gpuIndices);
+   m_meshBuffer = std::make_shared<MeshBuffer>("BakeAO.Receivers"s, vertexBuffer, indexBuffer, true);
+
+   std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::BW);
+   std::shared_ptr<BaseTexture> uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   if (initialAO == nullptr || uvTexture == nullptr)
+   {
+      m_state = State::Error;
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.error = "Failed to allocate the bake atlas textures"s;
+      return;
+   }
+   memset(initialAO->data(), 255, static_cast<size_t>(width) * height);
+   initialAO->SetName("BakeAO.Atlas"s);
+   initialAO->SetIsOpaque(true);
+   m_aoSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.Atlas"s, initialAO, true);
+
+   const size_t uvPixelCount = min(static_cast<size_t>(width) * height, m_prepared->uvRgb.size() / 3);
+   uint8_t *const uvPixels = static_cast<uint8_t *>(uvTexture->data());
+   for (size_t pixel = 0; pixel < uvPixelCount; pixel++)
+   {
+      uvPixels[pixel * 4 + 0] = m_prepared->uvRgb[pixel * 3 + 0];
+      uvPixels[pixel * 4 + 1] = m_prepared->uvRgb[pixel * 3 + 1];
+      uvPixels[pixel * 4 + 2] = m_prepared->uvRgb[pixel * 3 + 2];
+      uvPixels[pixel * 4 + 3] = 255;
+   }
+   uvTexture->SetName("BakeAO.UV"s);
+   uvTexture->SetIsOpaque(true);
+   m_uvSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.UV"s, uvTexture, true);
+
+   PLOGI << "Bake preparation: " << width << 'x' << height << " atlas, utilization " << m_prepared->uv.utilization << ", "
+         << m_prepared->uv.vertices.size() << " GPU vertices in " << m_prepared->prepareSeconds * 1000.0 << " ms";
+   StartBake();
+}
+
+void BakeRuntime::StartBake()
+{
+   m_work = std::make_shared<BakeWork>(m_prepared);
+   m_bakeStart = Clock::now();
+   m_lastPreview = Clock::time_point::min();
+   m_finalPublished = false;
+   m_state = State::Baking;
+   m_stateStart = Clock::now();
+   {
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.width = m_prepared->uv.width;
+      m_status.height = m_prepared->uv.height;
+      m_status.utilization = m_prepared->uv.utilization;
+      m_status.extractionSeconds = m_prepared->extractionSeconds;
+      m_status.prepareSeconds = m_prepared->prepareSeconds;
+      m_status.progress = 0.f;
+   }
+
+   std::shared_ptr<BakeWork> work = m_work;
+   std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
+   const uint32_t height = m_prepared->uv.height;
+   for (uint32_t chunk = 0; chunk < kSampleChunks; chunk++)
+      for (uint32_t y = 0; y < height; y++)
+         m_pool->enqueue(
+            [work, cancel, chunk, y]() mutable
+            {
+               try
+               {
+                  BakeRows(work, cancel, chunk, y);
+               }
+               catch (const std::exception &e)
+               {
+                  FailBake(work, cancel, e.what());
+               }
+               catch (...)
+               {
+                  FailBake(work, cancel, "Bake worker failed"s);
+               }
+            });
+}
+
+void BakeRuntime::UpdatePreview(const bool force)
+{
+   if (m_aoSampler == nullptr || m_work == nullptr || m_prepared == nullptr)
+      return;
+   const Clock::time_point now = Clock::now();
+   if (!force && m_lastPreview != Clock::time_point::min() && std::chrono::duration<double>(now - m_lastPreview).count() < 0.25)
+      return;
+   m_lastPreview = now;
+
+   const uint32_t width = m_prepared->uv.width;
+   const uint32_t height = m_prepared->uv.height;
+   const size_t pixelCount = static_cast<size_t>(width) * height;
+   std::shared_ptr<BaseTexture> snapshot = BaseTexture::Create(width, height, BaseTexture::BW);
+   if (snapshot == nullptr)
+      return;
+   uint8_t *const pixels = static_cast<uint8_t *>(snapshot->data());
+   for (size_t pixel = 0; pixel < pixelCount; pixel++)
+   {
+      const uint32_t count = m_work->counts[pixel].load(std::memory_order_relaxed);
+      if (count == 0)
+      {
+         pixels[pixel] = 255;
+         continue;
+      }
+      const double visibility = static_cast<double>(m_work->sums[pixel].load(std::memory_order_relaxed)) / (static_cast<double>(count) * kFixedScale);
+      pixels[pixel] = static_cast<uint8_t>(clamp(static_cast<int>(lround(visibility * 255.0)), 0, 255));
+   }
+   m_aoSampler->UpdateTexture(snapshot, true);
+}
+
+void BakeRuntime::PublishCompletedBake()
+{
+   if (m_finalPublished || m_work == nullptr)
+      return;
+   m_finalPublished = true;
+
+   if (!m_work->finalError.empty())
+   {
+      m_state = State::Error;
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.error = m_work->finalError;
+      return;
+   }
+
+   const uint32_t width = m_prepared->uv.width;
+   const uint32_t height = m_prepared->uv.height;
+   std::shared_ptr<BaseTexture> finalTexture = BaseTexture::Create(width, height, BaseTexture::BW);
+   if (finalTexture == nullptr)
+   {
+      m_state = State::Error;
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.error = "Failed to allocate the final bake atlas texture"s;
+      return;
+   }
+   memcpy(finalTexture->data(), m_work->finalAO.data(), min(static_cast<size_t>(width) * height, m_work->finalAO.size()));
+   m_aoSampler->UpdateTexture(finalTexture, true);
+
+   m_state = State::Complete;
+   m_stateStart = Clock::now();
+   {
+      const std::lock_guard lock(m_statusMutex);
+      m_status.state = m_state;
+      m_status.progress = 1.f;
+      m_status.width = width;
+      m_status.height = height;
+      m_status.utilization = m_prepared->uv.utilization;
+      m_status.receiverTexels = m_work->receiverTexels.load(std::memory_order_relaxed);
+      m_status.emittedRays = m_work->emittedRays.load(std::memory_order_relaxed);
+      m_status.extractionSeconds = m_prepared->extractionSeconds;
+      m_status.prepareSeconds = m_prepared->prepareSeconds;
+      m_status.bakeSeconds = m_work->bakeSeconds;
+      m_status.minAO = m_work->minAO;
+      m_status.meanAO = m_work->meanAO;
+      m_status.maxAO = m_work->maxAO;
+   }
+   PLOGI << "Bake AO complete: " << m_work->receiverTexels.load(std::memory_order_relaxed) << " receiver texels, "
+         << m_work->emittedRays.load(std::memory_order_relaxed) << " rays, " << m_work->bakeSeconds << " s, mean AO " << m_work->meanAO;
+}
+
+void BakeRuntime::Update(PinTable *table, const bool requested)
+{
+   if (!requested || table == nullptr)
+      return;
+
+   switch (m_state)
+   {
+   case State::Idle:
+      m_state = State::Debounce;
+      m_stateStart = Clock::now();
+      break;
+   case State::Debounce:
+      if (SecondsSince(m_stateStart) >= 0.5)
+         BeginPrepare(table);
+      break;
+   case State::Preparing:
+      if (m_prepared != nullptr && m_prepared->done.load(std::memory_order_acquire))
+         PublishPreparedData();
+      break;
+   case State::Baking:
+      if (m_work == nullptr)
+      {
+         m_state = State::Error;
+         break;
+      }
+      UpdatePreview(false);
+      if (m_work->finalDone.load(std::memory_order_acquire))
+         PublishCompletedBake();
+      else
+      {
+         const std::lock_guard lock(m_statusMutex);
+         m_status.progress = m_work->totalTasks != 0 ? static_cast<float>(m_work->tasksCompleted.load(std::memory_order_relaxed)) / static_cast<float>(m_work->totalTasks) : 0.f;
+         m_status.receiverTexels = m_work->receiverTexels.load(std::memory_order_relaxed);
+         m_status.emittedRays = m_work->emittedRays.load(std::memory_order_relaxed);
+         m_status.bakeSeconds = SecondsSince(m_bakeStart);
+      }
+      break;
+   case State::Complete:
+   case State::Error:
+      break;
+   }
+}
+
+void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, const float aoScale)
+{
+#if defined(ENABLE_BGFX)
+   if (mode == OverlayMode::None || renderDevice == nullptr || m_meshBuffer == nullptr || (mode != OverlayMode::UV && m_aoSampler == nullptr)
+      || (mode == OverlayMode::UV && m_uvSampler == nullptr) || (m_state != State::Baking && m_state != State::Complete))
+      return;
+
+   renderDevice->ResetRenderState();
+   renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESSEQUAL);
+   ShaderTechnique technique;
+   if (mode == OverlayMode::Apply)
+   {
+      renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
+      renderDevice->SetRenderState(RenderState::BLENDOP, RenderState::BLENDOP_ADD);
+      renderDevice->SetRenderState(RenderState::SRCBLEND, RenderState::ZERO);
+      renderDevice->SetRenderState(RenderState::DESTBLEND, RenderState::SRC_COLOR);
+      technique = ShaderTechnique::bake_apply;
+   }
+   else
+   {
+      renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+      technique = mode == OverlayMode::UV ? ShaderTechnique::bake_uv : ShaderTechnique::bake_ao;
+   }
+
+   Shader *const shader = renderDevice->m_basicShader;
+   shader->SetTechnique(technique);
+   shader->SetVector(ShaderUniform::u_bakeParams, clamp(aoScale, 0.f, 1.f), 0.00004f, 0.f, 0.f);
+   shader->SetTexture(ShaderUniform::tex_bake_atlas, mode == OverlayMode::UV ? m_uvSampler : m_aoSampler, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP,
+      SamplerAddressMode::SA_CLAMP);
+   static constexpr Vertex3Ds center(0.f, 0.f, 0.f);
+   renderDevice->DrawMesh(shader, false, center, 0.f, m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_meshBuffer->m_ib->m_count);
+   shader->SetTextureNull(ShaderUniform::tex_bake_atlas);
+#endif
+}
+
+BakeRuntime::Status BakeRuntime::GetStatus() const
+{
+   const std::lock_guard lock(m_statusMutex);
+   return m_status;
+}

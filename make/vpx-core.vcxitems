@@ -839,6 +839,12 @@
     <ClCompile Include="$(SolutionDir)/../../src/audio/MixNode.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/audio/SoundPlayer.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/audio/SpatialAudio.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeBvh.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeRuntime.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeScene.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeSurface.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeUV.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/core/stdafx.cpp">
       <PrecompiledHeader>Create</PrecompiledHeader>
     </ClCompile>
@@ -1256,6 +1262,9 @@
     <ClCompile Include="$(SolutionDir)/../../third-party/include/tinyxml2/tinyxml2.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <GenerateXMLDocumentationFiles>false</GenerateXMLDocumentationFiles>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../third-party/include/xatlas/xatlas.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -1816,6 +1825,12 @@
     <ClInclude Include="$(SolutionDir)/../../src/audio/OpusDecoder.h" />
     <ClInclude Include="$(SolutionDir)/../../src/audio/SoundPlayer.h" />
     <ClInclude Include="$(SolutionDir)/../../src/audio/SpatialAudio.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeBvh.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeRuntime.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeScene.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeSurface.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeUV.h" />
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/ResURIBuilder.h" />
     <ClInclude Include="$(SolutionDir)/../../plugins/plugins/ResURIResolver.h" />
     <ClInclude Include="$(SolutionDir)/../../src/core/VPApp.h" />
@@ -1963,6 +1978,7 @@
     <ClInclude Include="$(SolutionDir)/../../src/renderer/DXGIRegistry.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/AreaTex.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/Anaglyph.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/renderer/AOMode.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/IndexBuffer.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/MeshBuffer.h" />
     <ClInclude Include="$(SolutionDir)/../../src/renderer/Renderable.h" />
@@ -2336,6 +2352,7 @@
     <ClInclude Include="$(SolutionDir)/../../third-party/include/simple-uri-parser/uri_parser.h" />
     <ClInclude Include="$(SolutionDir)/../../third-party/include/tinyxml2/tinyxml2.h" />
     <ClInclude Include="$(SolutionDir)/../../third-party/include/unordered_dense.h" />
+    <ClInclude Include="$(SolutionDir)/../../third-party/include/xatlas/xatlas.h" />
     <ClInclude Include="$(SolutionDir)/../../third-party/include/win32xx/include/default_resource.h" />
     <ClInclude Include="$(SolutionDir)/../../third-party/include/win32xx/include/wxx_appcore.h" />
     <ClInclude Include="$(SolutionDir)/../../third-party/include/win32xx/include/wxx_appcore0.h" />

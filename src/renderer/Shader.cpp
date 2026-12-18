@@ -230,6 +230,11 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(Stereo_sRGBDynDesatAnaglyph),
    SHADER_TECHNIQUE(Stereo_GammaDynDesatAnaglyph),
    SHADER_TECHNIQUE(Stereo_DeghostAnaglyph),
+
+   // Baked static environment overlay (BGFX basic shader only)
+   SHADER_TECHNIQUE(bake_apply),
+   SHADER_TECHNIQUE(bake_uv),
+   SHADER_TECHNIQUE(bake_ao),
 };
 #undef SHADER_TECHNIQUE
 
@@ -320,7 +325,9 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, refractionTint_thickness, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, mirrorNormal_factor, 1),
    SHADER_UNIFORM(ShaderUniformType::Bool, objectSpaceNormalMap, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeParams, 1), // BGFX bake overlay: x AO strength, y clip depth bias
    SHADER_SAMPLER(tex_base_color, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // base texture
+   SHADER_SAMPLER(tex_bake_atlas, 1, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas
    SHADER_SAMPLER(tex_base_transmission, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bulb light/transmission buffer texture
    SHADER_SAMPLER(tex_base_normalmap, 4, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // normal map texture
    SHADER_SAMPLER(tex_reflection, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // plane reflection
@@ -1436,6 +1443,8 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_decal_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_classic_light_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_classic_light_notex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_notex_ballshadow), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex_ballshadow), BGFX_EMBEDDED_SHADER(vs_vr_mask),
+      // Bake overlay shaders
+      BGFX_EMBEDDED_SHADER_ST(vs_bake), BGFX_EMBEDDED_SHADER_ST(fs_bake_apply), BGFX_EMBEDDED_SHADER_ST(fs_bake_uv), BGFX_EMBEDDED_SHADER_ST(fs_bake_ao),
       // Ball shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_raycast), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_trail),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_nodecal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_nodecal),
@@ -1504,6 +1513,10 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture,    STEREO(vs_basic_tex_noclip),           STEREO(fs_unshaded_tex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_without_texture_shadow, STEREO(vs_basic_notex_noclip),  STEREO(fs_unshaded_notex_ballshadow_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture_shadow, STEREO(vs_basic_tex_noclip),       STEREO(fs_unshaded_tex_ballshadow_noclip));
+      // Bake overlays (not available in clipping-plane reflection passes)
+      loadProgram(embeddedShaders, ShaderTechnique::bake_apply, STEREO(vs_bake), STEREO(fs_bake_apply));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_uv,    STEREO(vs_bake), STEREO(fs_bake_uv));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_ao,    STEREO(vs_bake), STEREO(fs_bake_ao));
       // Variants with a clipping plane
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture,       STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_noat_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at,    STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_at_clip), true);

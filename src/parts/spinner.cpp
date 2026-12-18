@@ -272,6 +272,36 @@ void Spinner::ExportMesh(ObjLoader& loader)
 }
 
 
+void Spinner::ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices)
+{
+   verts.clear();
+   indices.clear();
+   if (!m_d.m_showBracket)
+      return;
+   const float height = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
+   m_posZ = height + m_d.m_height;
+   m_fullMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_rotation));
+
+   verts.resize(spinnerBracketNumVertices);
+   for (unsigned int i = 0; i < spinnerBracketNumVertices; i++)
+   {
+      const Vertex3Ds vert = m_fullMatrix * Vertex3Ds { spinnerBracket[i].x, spinnerBracket[i].y, spinnerBracket[i].z };
+      verts[i].x = vert.x * m_d.m_length + m_d.m_vCenter.x;
+      verts[i].y = vert.y * m_d.m_length + m_d.m_vCenter.y;
+      verts[i].z = vert.z * m_d.m_length + m_posZ;
+      Vertex3Ds n = m_fullMatrix.MultiplyVectorNoTranslate(Vertex3Ds { spinnerBracket[i].nx, spinnerBracket[i].ny, spinnerBracket[i].nz });
+      n.Normalize();
+      verts[i].nx = n.x;
+      verts[i].ny = n.y;
+      verts[i].nz = n.z;
+      verts[i].tu = spinnerBracket[i].tu;
+      verts[i].tv = spinnerBracket[i].tv;
+   }
+   indices.reserve(spinnerBracketNumFaces);
+   for (unsigned int i = 0; i < spinnerBracketNumFaces; i++)
+      indices.push_back(spinnerBracketIndices[i]);
+}
+
 #pragma region Rendering
 
 void Spinner::RenderSetup(Renderer *renderer)

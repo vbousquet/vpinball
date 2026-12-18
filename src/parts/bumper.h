@@ -147,6 +147,15 @@ public:
 
    BumperData m_d;
 
+   struct ExtractedPart
+   {
+      int part = -1; // 0 = base, 1 = socket, 2 = ring, 3 = cap
+      vector<Vertex3D_NoTex2> verts;
+      vector<uint32_t> indices;
+   };
+   // Fills 'parts' with the visible subpart meshes at rest pose, for bake scene extraction.
+   void ExtractRestPoseMesh(vector<ExtractedPart> &parts);
+
 private:
    void UpdateSkirt(const bool doCalculation);
    void GenerateBaseMesh(Vertex3D_NoTex2 *buf) const;

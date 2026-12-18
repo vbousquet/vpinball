@@ -514,6 +514,20 @@ void Gate::ExportMesh(ObjLoader &loader)
    delete[] buf;
 }
 
+void Gate::ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices)
+{
+   verts.clear();
+   indices.clear();
+   if (!m_d.m_showBracket)
+      return;
+   m_baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
+   verts.resize(gateBracketNumVertices);
+   GenerateBracketMesh(verts.data());
+   indices.reserve(gateBracketNumIndices);
+   for (unsigned int i = 0; i < gateBracketNumIndices; i++)
+      indices.push_back(gateBracketIndices[i]);
+}
+
 void Gate::GenerateBracketMesh(Vertex3D_NoTex2 *buf) const
 {
    const Matrix3D rotMatrix = Matrix3D::MatrixRotateZ(ANGTORAD(m_d.m_rotation));

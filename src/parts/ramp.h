@@ -120,6 +120,9 @@ public:
    float GetSurfaceHeight(float x, float y) const;
    bool IsHabitrail() const;
 
+   // Fills 'verts'/'indices' with the visible render mesh, for bake scene extraction.
+   void ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indices);
+
    // Computes the vertices and additional information for the ramp shape.
    // Also refreshes the drag points' m_calcHeight display cache (derived value, written through the owned DragPoint pointers)
    Vertex2D *GetRampVertex(
