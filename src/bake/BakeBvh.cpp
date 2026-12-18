@@ -223,6 +223,31 @@ uint32_t BakeBvh::BuildNode(uint32_t start, uint32_t count, vector<Vertex3Ds> &c
    return nodeIndex;
 }
 
+void BakeBvh::ExportGpuData(vector<float> &nodeData, vector<uint32_t> &triIndices) const
+{
+   nodeData.clear();
+   nodeData.reserve(m_nodes.size() * 8);
+   const auto uintAsFloat = [](const uint32_t v)
+   {
+      float f;
+      memcpy(&f, &v, sizeof(f));
+      return f;
+   };
+   for (const Node &node : m_nodes)
+   {
+      const bool leaf = node.triCount != 0;
+      nodeData.push_back(node.boundsMin[0]);
+      nodeData.push_back(node.boundsMin[1]);
+      nodeData.push_back(node.boundsMin[2]);
+      nodeData.push_back(uintAsFloat(leaf ? node.triStart : node.childLeft));
+      nodeData.push_back(node.boundsMax[0]);
+      nodeData.push_back(node.boundsMax[1]);
+      nodeData.push_back(node.boundsMax[2]);
+      nodeData.push_back(uintAsFloat(leaf ? (0x80000000u | node.triCount) : node.childRight));
+   }
+   triIndices = m_triIndices;
+}
+
 bool BakeBvh::IntersectTri(const uint32_t tri, const Vertex3Ds &ro, const Vertex3Ds &rd, const float maxDist, Hit &hit) const
 {
    // Moeller-Trumbore, double-sided

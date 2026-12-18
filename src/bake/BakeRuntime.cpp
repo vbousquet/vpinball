@@ -3,6 +3,9 @@
 #include "core/stdafx.h"
 #include "bake/BakeRuntime.h"
 
+#include "bake/BakeGpuBake.h"
+#include "bake/BakeGpuScene.h"
+
 #include "ThreadPool.h"
 #include "parts/pintable.h"
 #include "renderer/IndexBuffer.h"
@@ -50,6 +53,11 @@ struct BakeRuntime::PreparedData
    vector<uint32_t> gpuIndices;
    vector<uint8_t> uvRgb;
    vector<SpanCopy> spanCopies;
+#if defined(ENABLE_BGFX)
+   BakeGpuSceneData gpuScene;
+#endif
+   bool useGpu = false;
+   uint64_t receiverTexelCount = 0;
    double extractionSeconds = 0.0;
    double prepareSeconds = 0.0;
    bool success = false;
@@ -100,6 +108,12 @@ struct BakeRuntime::BakeWork
    float minAO = 1.f;
    float meanAO = 1.f;
    float maxAO = 1.f;
+
+#if defined(ENABLE_BGFX)
+   std::shared_ptr<BakeGpuBake::State> gpuState;
+   std::atomic<bool> gpuFinishQueued { false };
+   std::atomic<bool> gpuFallbackStarted { false };
+#endif
 };
 
 namespace
@@ -219,6 +233,11 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    }
 
    prepared->bvh = std::make_unique<BakeBvh>(prepared->scene->vertices, prepared->scene->indices);
+#if defined(ENABLE_BGFX)
+   if (prepared->useGpu)
+      prepared->gpuScene = BakeGpuScene::Pack(*prepared->scene, prepared->surface, *prepared->bvh);
+#endif
+   prepared->receiverTexelCount = receiverTexels;
    prepared->success = true;
    prepared->prepareSeconds = SecondsSince(prepareStart);
    prepared->done.store(true, std::memory_order_release);
@@ -241,21 +260,10 @@ void EncodeProgressBakeData(const std::shared_ptr<BakeRuntime::BakeWork> &work, 
    BakeSurface::EncodeBakeDataRGBA(dst, visibility, bx, by, bz, texel.nx, texel.ny, texel.nz);
 }
 
-void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+void PostprocessBakeData(std::shared_ptr<BakeRuntime::BakeWork> work, const vector<uint8_t> &raw)
 {
    const BakeReceiverSurface &surface = work->prepared->surface;
-   const size_t pixelCount = surface.coverage.size();
-   vector<uint8_t> raw(pixelCount * 4);
-   for (size_t pixel = 0; pixel < pixelCount; pixel++)
-   {
-      raw[pixel * 4 + 0] = 128;
-      raw[pixel * 4 + 1] = 128;
-      raw[pixel * 4 + 2] = 128;
-      raw[pixel * 4 + 3] = 255;
-      if (surface.coverage[pixel] != 0)
-         EncodeProgressBakeData(work, pixel, &raw[pixel * 4]);
-   }
-
+   const size_t pixelCount = static_cast<size_t>(surface.width) * surface.height;
    work->finalBakeData = BakeSurface::DenoiseBakeData(raw, surface, 2);
    BakeSurface::DilateRGBA(work->finalBakeData, surface.coverage, surface.width, surface.height, 2);
 
@@ -279,6 +287,45 @@ void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
    work->bakeSeconds = SecondsSince(work->start);
    work->finalDone.store(true, std::memory_order_release);
 }
+
+void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+{
+   const BakeReceiverSurface &surface = work->prepared->surface;
+   const size_t pixelCount = surface.coverage.size();
+   vector<uint8_t> raw(pixelCount * 4);
+   for (size_t pixel = 0; pixel < pixelCount; pixel++)
+   {
+      raw[pixel * 4 + 0] = 128;
+      raw[pixel * 4 + 1] = 128;
+      raw[pixel * 4 + 2] = 128;
+      raw[pixel * 4 + 3] = 255;
+      if (surface.coverage[pixel] != 0)
+         EncodeProgressBakeData(work, pixel, &raw[pixel * 4]);
+   }
+   PostprocessBakeData(work, raw);
+}
+
+#if defined(ENABLE_BGFX)
+void FinishGpuBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+{
+   // The finalize compute pass already encoded the RGBA8 layout on the GPU; the readback is
+   // the raw bake data, post-processed exactly like the CPU engine's output.
+   vector<uint8_t> raw = work->gpuState->readbackData;
+   if (work->gpuState->readbackBottomUp)
+   {
+      // GL backends return texture rows bottom-up: flip back to the top-down atlas layout
+      const uint32_t width = work->prepared->uv.width;
+      const uint32_t height = work->prepared->uv.height;
+      vector<uint8_t> flipped(raw.size());
+      for (uint32_t y = 0; y < height; y++)
+         memcpy(&flipped[static_cast<size_t>(y) * width * 4], &raw[static_cast<size_t>(height - 1 - y) * width * 4], static_cast<size_t>(width) * 4);
+      raw = std::move(flipped);
+   }
+   PostprocessBakeData(work, raw);
+   work->receiverTexels.store(work->prepared->receiverTexelCount, std::memory_order_relaxed);
+   work->emittedRays.store(work->prepared->receiverTexelCount * 64, std::memory_order_relaxed); // nominal sample count per texel
+}
+#endif
 
 void FailBake(std::shared_ptr<BakeRuntime::BakeWork> work, const std::shared_ptr<std::atomic<bool>> &cancel, const string &error)
 {
@@ -338,6 +385,28 @@ void BakeRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::
          FailBake(work, cancel, "Bake finalization failed"s);
       }
    }
+}
+
+void EnqueueCpuBakeTasks(progschj::ThreadPool *pool, std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::atomic<bool>> cancel, const uint32_t height)
+{
+   for (uint32_t chunk = 0; chunk < kSampleChunks; chunk++)
+      for (uint32_t y = 0; y < height; y++)
+         pool->enqueue(
+            [work, cancel, chunk, y]() mutable
+            {
+               try
+               {
+                  BakeRows(work, cancel, chunk, y);
+               }
+               catch (const std::exception &e)
+               {
+                  FailBake(work, cancel, e.what());
+               }
+               catch (...)
+               {
+                  FailBake(work, cancel, "Bake worker failed"s);
+               }
+            });
 }
 
 } // namespace
@@ -411,6 +480,14 @@ void BakeRuntime::BeginPrepare(PinTable *table)
    std::shared_ptr<PreparedData> prepared = std::make_shared<PreparedData>();
    prepared->scene = std::shared_ptr<const BakeScene>(std::move(extracted));
    prepared->extractionSeconds = extractionSeconds;
+#if defined(ENABLE_BGFX)
+   // 0 = automatic (GPU when supported), 1 = CPU reference engine, 2 = forced GPU
+   const int engineSetting = table->GetSettings().GetPlayer_BakeAOEngine();
+   const bool gpuSupported = BakeGpuBake::IsSupported();
+   prepared->useGpu = engineSetting == 2 ? gpuSupported : engineSetting == 0 && gpuSupported;
+   if (engineSetting == 2 && !gpuSupported)
+      PLOGW << "GPU bake was requested but the active backend does not support compute/image-write: falling back to the CPU engine";
+#endif
    m_prepared = prepared;
    m_cancel = std::make_shared<std::atomic<bool>>(false);
    std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
@@ -544,30 +621,34 @@ void BakeRuntime::StartBake()
    std::shared_ptr<BakeWork> work = m_work;
    std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
    const uint32_t height = m_prepared->uv.height;
-   for (uint32_t chunk = 0; chunk < kSampleChunks; chunk++)
-      for (uint32_t y = 0; y < height; y++)
-         m_pool->enqueue(
-            [work, cancel, chunk, y]() mutable
-            {
-               try
-               {
-                  BakeRows(work, cancel, chunk, y);
-               }
-               catch (const std::exception &e)
-               {
-                  FailBake(work, cancel, e.what());
-               }
-               catch (...)
-               {
-                  FailBake(work, cancel, "Bake worker failed"s);
-               }
-            });
+#if defined(ENABLE_BGFX)
+   if (m_prepared->useGpu && m_prepared->gpuScene.success)
+   {
+      work->gpuState = std::make_shared<BakeGpuBake::State>();
+      work->gpuState->scene = std::move(m_prepared->gpuScene);
+      work->gpuState->width = m_prepared->uv.width;
+      work->gpuState->height = height;
+      work->gpuState->totalSamples = kHemisphereSamples;
+      work->gpuState->samplesPerChunk = kSamplesPerChunk;
+      work->gpuState->surfaceBias = kSurfaceBias;
+      work->gpuState->maxDistance = kMaxRayDistance;
+      work->gpuState->cancel = cancel;
+      BakeGpuBake::Start(m_renderDevice, work->gpuState);
+      PLOGI << "Bake environment data: using the GPU compute engine";
+      return;
+   }
+#endif
+   EnqueueCpuBakeTasks(m_pool.get(), work, cancel, height);
 }
 
 void BakeRuntime::UpdatePreview(const bool force)
 {
    if (m_aoSampler == nullptr || m_work == nullptr || m_prepared == nullptr)
       return;
+#if defined(ENABLE_BGFX)
+   if (m_work->gpuState != nullptr)
+      return; // GPU bakes complete in seconds: no mid-bake preview (counts stay empty on this path)
+#endif
    const Clock::time_point now = Clock::now();
    if (!force && m_lastPreview != Clock::time_point::min() && std::chrono::duration<double>(now - m_lastPreview).count() < 0.25)
       return;
@@ -676,6 +757,48 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
       UpdatePreview(false);
       if (m_work->finalDone.load(std::memory_order_acquire))
          PublishCompletedBake();
+#if defined(ENABLE_BGFX)
+      else if (m_work->gpuState != nullptr && !m_work->gpuFallbackStarted.load(std::memory_order_relaxed))
+      {
+         BakeGpuBake::State &gpu = *m_work->gpuState;
+         if (gpu.failed.load(std::memory_order_acquire) && !m_work->gpuFallbackStarted.load(std::memory_order_relaxed))
+         {
+            // GPU execution failed (resource creation, caps loss, ...): restart on the CPU
+            // reference engine, which shares no state with the GPU path
+            m_work->gpuFallbackStarted.store(true, std::memory_order_relaxed);
+            PLOGW << "GPU bake failed (" << gpu.error << "): restarting on the CPU engine";
+            BakeGpuBake::Cleanup(m_renderDevice, m_work->gpuState);
+            EnqueueCpuBakeTasks(m_pool.get(), m_work, m_cancel, m_prepared->uv.height);
+         }
+         else if (gpu.readbackReady.load(std::memory_order_acquire) && !m_work->gpuFinishQueued.exchange(true, std::memory_order_acq_rel))
+         {
+            // Post-process on a worker thread: denoising is too heavy for the game thread
+            std::shared_ptr<BakeWork> work = m_work;
+            std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
+            m_pool->enqueue(
+               [work, cancel]() mutable
+               {
+                  try
+                  {
+                     FinishGpuBake(work);
+                  }
+                  catch (const std::exception &e)
+                  {
+                     FailBake(work, cancel, e.what());
+                  }
+                  catch (...)
+                  {
+                     FailBake(work, cancel, "GPU bake finalization failed"s);
+                  }
+               });
+         }
+         const std::lock_guard lock(m_statusMutex);
+         const uint32_t totalChunks = kSampleChunks + 2; // dispatches + finalize + readback, coarse
+         const float chunkProgress = static_cast<float>(gpu.chunksDispatched.load(std::memory_order_relaxed)) / static_cast<float>(totalChunks);
+         m_status.progress = gpu.readbackReady.load(std::memory_order_relaxed) ? 0.99f : chunkProgress;
+         m_status.bakeSeconds = SecondsSince(m_bakeStart);
+      }
+#endif
       else
       {
          const std::lock_guard lock(m_statusMutex);

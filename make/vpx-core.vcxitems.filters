@@ -231,6 +231,12 @@
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.cpp">
       <Filter>bake</Filter>
     </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuBake.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuScene.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeRuntime.cpp">
       <Filter>bake</Filter>
     </ClCompile>
@@ -1392,6 +1398,12 @@
       <Filter>bake</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuBake.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuScene.h">
       <Filter>bake</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeRuntime.h">

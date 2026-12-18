@@ -85,6 +85,12 @@ function(process_shader group source name type)
             string(APPEND define_str ";${defines}")
          endif()
          set(cmdline "-f;${source};${BACKEND_${backend}};--bin2c;${name}${backend};--type;${type}")
+         # The legacy FXC compiler (dxbc/SM5.0 backend) crashes with any -O level on the bake
+         # compute kernels (deeply inlined nested loop control flow). DXIL/DXC, SPIRV, GLSL,
+         # ESSL, Metal and WGSL all compile them fine, so only the dxbc flags are adjusted.
+         if(backend STREQUAL "dxbc" AND (source STREQUAL "cs_bake_ao.sc" OR source STREQUAL "cs_bake_finalize.sc"))
+            list(REMOVE_ITEM cmdline -O 3)
+         endif()
          if(DBGSHADER)
             list(APPEND cmdline --debug -O 0)
          endif()
@@ -422,7 +428,16 @@ function(group_mipmap)
    end_group(mipmap)
 endfunction()
 
-set(ALL_GROUPS basic ball dmd flasher light stereo postprocess antialiasing tonemap blur motionblur imgui mipmap)
+################################
+# Bake environment AO compute shaders
+function(group_bakeao)
+   begin_group(bakeao "Bake environment AO compute Shaders")
+   process_shader(bakeao "cs_bake_ao.sc" "cs_bake_ao_" "compute")
+   process_shader(bakeao "cs_bake_finalize.sc" "cs_bake_finalize_" "compute")
+   end_group(bakeao)
+endfunction()
+
+set(ALL_GROUPS basic ball dmd flasher light stereo postprocess antialiasing tonemap blur motionblur imgui mipmap bakeao)
 foreach(g IN LISTS ALL_GROUPS)
    if(NOT DEFINED GROUP OR GROUP STREQUAL g)
       cmake_language(CALL group_${g})

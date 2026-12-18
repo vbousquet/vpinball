@@ -4,6 +4,7 @@
 #include "../vpx-test.h"
 
 #include "bake/BakeEnvironmentAO.h"
+#include "bake/BakeGpuScene.h"
 #include "bake/BakeUV.h"
 #include "parts/pintable.h"
 #include "parts/primitive.h"
@@ -543,4 +544,182 @@ TEST_CASE("Bake surface extraction uses only the raised top copy")
    }
 
    table->Release();
+}
+
+namespace
+{
+
+// CPU mirror of the cs_bake_ao shader traversal over the packed GPU scene layout. Validates
+// that the packed node/triangle/index bit layout produces the same hits as the source BVH —
+// this is the layout contract the compute kernel depends on.
+struct PackedHit
+{
+   float dist = 0.f;
+   uint32_t tri = 0;
+};
+
+bool PackedRayBox(const float *node0, const float *node1, const float ro[3], const float invDir[3], float &nearT, float &farT)
+{
+   nearT = -FLT_MAX;
+   farT = FLT_MAX;
+   for (int axis = 0; axis < 3; axis++)
+   {
+      const float t0 = (node0[axis] - ro[axis]) * invDir[axis];
+      const float t1 = (node1[axis] - ro[axis]) * invDir[axis];
+      nearT = max(nearT, min(t0, t1));
+      farT = min(farT, max(t0, t1));
+   }
+   return farT >= nearT;
+}
+
+uint32_t PackedUint(const vector<float> &data, const size_t index)
+{
+   uint32_t v;
+   const float f = data[index];
+   memcpy(&v, &f, sizeof(v));
+   return v;
+}
+
+uint32_t PackedTriIndexAt(const vector<float> &triIndices, const uint32_t i)
+{
+   return PackedUint(triIndices, (i / 4) * 4 + (i % 4));
+}
+
+bool PackedIntersectTri(const BakeGpuSceneData &data, const uint32_t tri, const float ro[3], const float rd[3], const float maxDist, PackedHit &hit)
+{
+   const uint32_t ia = PackedUint(data.triangles, tri * 4 + 0);
+   const uint32_t ib = PackedUint(data.triangles, tri * 4 + 1);
+   const uint32_t ic = PackedUint(data.triangles, tri * 4 + 2);
+   const float *a = &data.vertices[ia * 8];
+   const float *b = &data.vertices[ib * 8];
+   const float *c = &data.vertices[ic * 8];
+   const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+   const float e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+   const float px = rd[1] * e2[2] - rd[2] * e2[1];
+   const float py = rd[2] * e2[0] - rd[0] * e2[2];
+   const float pz = rd[0] * e2[1] - rd[1] * e2[0];
+   const float det = e1[0] * px + e1[1] * py + e1[2] * pz;
+   if (fabsf(det) < 1e-12f)
+      return false;
+   const float invDet = 1.f / det;
+   const float tx = ro[0] - a[0], ty = ro[1] - a[1], tz = ro[2] - a[2];
+   const float u = (tx * px + ty * py + tz * pz) * invDet;
+   if (u < 0.f || u > 1.f)
+      return false;
+   const float qx = ty * e1[2] - tz * e1[1];
+   const float qy = tz * e1[0] - tx * e1[2];
+   const float qz = tx * e1[1] - ty * e1[0];
+   const float v = (rd[0] * qx + rd[1] * qy + rd[2] * qz) * invDet;
+   if (v < 0.f || u + v > 1.f)
+      return false;
+   const float t = (e2[0] * qx + e2[1] * qy + e2[2] * qz) * invDet;
+   if (t < 0.f || t >= maxDist || t >= hit.dist)
+      return false;
+   hit.dist = t;
+   hit.tri = tri;
+   return true;
+}
+
+bool PackedIntersect(const BakeGpuSceneData &data, const float ro[3], const float rd[3], const float maxDist, PackedHit &hit)
+{
+   const float invDir[3] = { rd[0] != 0.f ? 1.f / rd[0] : FLT_MAX, rd[1] != 0.f ? 1.f / rd[1] : FLT_MAX, rd[2] != 0.f ? 1.f / rd[2] : FLT_MAX };
+   hit.dist = maxDist;
+   bool found = false;
+   vector<uint32_t> stack;
+   float nearT = 0.f, farT = 0.f;
+   if (!PackedRayBox(&data.nodes[0], &data.nodes[4], ro, invDir, nearT, farT) || nearT >= hit.dist || farT < 0.f)
+      return false;
+   stack.push_back(0);
+   while (!stack.empty())
+   {
+      const uint32_t nodeIndex = stack.back();
+      stack.pop_back();
+      const uint32_t info0 = PackedUint(data.nodes, nodeIndex * 8 + 3);
+      const uint32_t info1 = PackedUint(data.nodes, nodeIndex * 8 + 7);
+      if ((info1 & 0x80000000u) != 0)
+      {
+         const uint32_t triStart = info0;
+         const uint32_t triCount = info1 & 0x7fffffffu;
+         for (uint32_t i = 0; i < triCount; i++)
+            if (PackedIntersectTri(data, PackedTriIndexAt(data.triIndices, triStart + i), ro, rd, hit.dist, hit))
+               found = true;
+         continue;
+      }
+      float ln = 0.f, lf = 0.f, rn = 0.f, rf = 0.f;
+      if (PackedRayBox(&data.nodes[info0 * 8], &data.nodes[info0 * 8 + 4], ro, invDir, ln, lf) && ln < hit.dist && lf >= 0.f)
+         stack.push_back(info0);
+      if (PackedRayBox(&data.nodes[info1 * 8], &data.nodes[info1 * 8 + 4], ro, invDir, rn, rf) && rn < hit.dist && rf >= 0.f)
+         stack.push_back(info1);
+   }
+   return found;
+}
+
+} // namespace
+
+TEST_CASE("Bake GPU scene packing preserves traversal and attributes")
+{
+   BakeScene scene;
+   AppendHorizontalFloor(scene, 0.f);
+   AppendVerticalWall(scene, 20.f);
+   AppendCard(scene, 40.f, 0.5f, true, "TranslucentCard");
+   BakeBvh bvh(scene.vertices, scene.indices);
+
+   BakeReceiverSurface surface;
+   surface.success = true;
+   surface.width = 1;
+   surface.height = 1;
+   surface.coverage = { 1 };
+   surface.texels.push_back({});
+
+   const BakeGpuSceneData data = BakeGpuScene::Pack(scene, surface, bvh);
+   REQUIRE(data.success);
+   CHECK(data.nodes.size() == bvh.GetNodeCount() * 8);
+   CHECK(data.triangles.size() == (scene.indices.size() / 3) * 4);
+   CHECK(data.vertices.size() == scene.vertices.size() * 8);
+   CHECK(data.parts.size() == scene.parts.size() * 4);
+
+   SUBCASE("packed traversal matches the source BVH on random rays")
+   {
+      uint32_t rngState = 12345;
+      const auto nextFloat = [&rngState]()
+      {
+         rngState = rngState * 1664525u + 1013904223u;
+         return static_cast<float>((rngState >> 8) & 0xffffff) * (1.f / 16777216.f);
+      };
+      uint32_t mismatchCount = 0;
+      uint32_t hitCount = 0;
+      for (int ray = 0; ray < 2000; ray++)
+      {
+         const float ro[3] = { (nextFloat() - 0.5f) * 150.f, (nextFloat() - 0.5f) * 150.f, (nextFloat() - 0.5f) * 150.f };
+         float dx = nextFloat() - 0.5f, dy = nextFloat() - 0.5f, dz = nextFloat() - 0.5f;
+         const float len = sqrtf(dx * dx + dy * dy + dz * dz) + 1e-9f;
+         const float rd[3] = { dx / len, dy / len, dz / len };
+         BakeBvh::Hit refHit;
+         refHit.dist = 2000.f;
+         const bool refFound = bvh.Intersect(Vertex3Ds(ro[0], ro[1], ro[2]), Vertex3Ds(rd[0], rd[1], rd[2]), 2000.f, refHit);
+         PackedHit packHit;
+         const bool packFound = PackedIntersect(data, ro, rd, 2000.f, packHit);
+         if (refFound != packFound)
+            mismatchCount++;
+         else if (refFound)
+         {
+            hitCount++;
+            if (packHit.tri != refHit.tri || fabsf(packHit.dist - refHit.dist) > 0.001f)
+               mismatchCount++;
+         }
+      }
+      CHECK(hitCount > 200); // the test is meaningful only if a good fraction of rays hit
+      CHECK(mismatchCount == 0);
+   }
+
+   SUBCASE("part attributes match extraction data")
+   {
+      // Card is the third span: translucent material, occluder, no alpha texture
+      const float opacity = data.parts[2 * 4 + 0];
+      const float rectIndex = data.parts[2 * 4 + 2];
+      const float occluder = data.parts[2 * 4 + 3];
+      CHECK(opacity == doctest::Approx(0.5f));
+      CHECK(rectIndex == doctest::Approx(-1.f));
+      CHECK(occluder == doctest::Approx(1.f));
+   }
 }

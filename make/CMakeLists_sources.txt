@@ -28,6 +28,10 @@ set(VPX_SOURCES
    src/bake/BakeBvh.h
    src/bake/BakeEnvironmentAO.cpp
    src/bake/BakeEnvironmentAO.h
+   src/bake/BakeGpuBake.cpp
+   src/bake/BakeGpuBake.h
+   src/bake/BakeGpuScene.cpp
+   src/bake/BakeGpuScene.h
    src/bake/BakeRuntime.cpp
    src/bake/BakeRuntime.h
    src/bake/BakeScene.cpp

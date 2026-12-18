@@ -3266,8 +3266,25 @@ void RenderDevice::ResetActiveView()
    m_activeViewId = 1; // view 0 & 1 are reserved for mipmap generation (so 1 is before the first available for rendering)
 }
 
+void RenderDevice::EnqueueRenderThreadJob(std::function<void()> job)
+{
+   std::lock_guard lock(m_renderThreadJobsMutex);
+   m_renderThreadJobs.push_back(std::move(job));
+}
+
 void RenderDevice::SubmitAndFlipFrame(bool present)
 {
+   // Drain render-thread jobs posted by the logic thread (GPU bake dispatches, deferred resource
+   // creation/destruction, ...) before flipping the frame. Jobs may post follow-ups, which are
+   // then executed on the next submitted frame, spreading recurring GPU work across frames.
+   vector<std::function<void()>> jobs;
+   {
+      std::lock_guard lock(m_renderThreadJobsMutex);
+      jobs.swap(m_renderThreadJobs);
+   }
+   for (std::function<void()> &job : jobs)
+      job();
+
    // Process pending texture upload/mipmap generation before flipping the frame
    // The list is written by the logic thread under its own mutex: swap it out then process without holding the
    // mutex, as GetCoreTexture may block on a sampler's update mutex (e.g. while a compression is in progress)

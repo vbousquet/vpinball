@@ -39,6 +39,11 @@ public:
    size_t GetNodeCount() const { return m_nodes.size(); }
    size_t GetTriangleCount() const { return m_triIndices.size(); }
 
+   // GPU compute export: nodes packed as vec4 pairs — (bmin.xyz, leftOrTriStart as uint bits),
+   // (bmax.xyz, rightOrTriCount as uint bits) where leaves have the high bit of the second info
+   // word set — plus the spatially reordered triangle indices referenced by leaf ranges.
+   void ExportGpuData(vector<float> &nodeData, vector<uint32_t> &triIndices) const;
+
 private:
    struct Node
    {

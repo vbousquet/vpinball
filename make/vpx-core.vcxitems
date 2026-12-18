@@ -841,6 +841,8 @@
     <ClCompile Include="$(SolutionDir)/../../src/audio/SpatialAudio.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeBvh.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuBake.cpp" />
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuScene.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeRuntime.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeScene.cpp" />
     <ClCompile Include="$(SolutionDir)/../../src/bake/BakeSurface.cpp" />
@@ -1827,6 +1829,8 @@
     <ClInclude Include="$(SolutionDir)/../../src/audio/SpatialAudio.h" />
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeBvh.h" />
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuBake.h" />
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuScene.h" />
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeRuntime.h" />
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeScene.h" />
     <ClInclude Include="$(SolutionDir)/../../src/bake/BakeSurface.h" />

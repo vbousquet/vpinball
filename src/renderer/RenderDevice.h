@@ -448,6 +448,17 @@ public:
    // Compute mipmap generation programs, one per cs_mipmap variant (srgba8, rgba8, rgba16f, rgba32f)
    bgfx::ProgramHandle m_mipmapPrograms[4] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
 
+   // Generic job queue drained on the render thread inside SubmitAndFlipFrame (once per submitted
+   // frame at most). All bgfx resource creation/dispatch/destruction initiated from the logic thread
+   // must go through this queue. A job may re-enqueue itself (or post follow-ups) to continue on the
+   // next submitted frame, which naturally spreads recurring GPU work across frames.
+   void EnqueueRenderThreadJob(std::function<void()> job);
+   // Frame index of the last presented frame as returned by bgfx::frame(), for asynchronous
+   // readback completion checks inside render-thread jobs (same pattern as screenshot captures).
+   uint32_t GetLastPresentFrameIdx() const { return m_lastPresentFrameIdx; }
+   vector<std::function<void()>> m_renderThreadJobs;
+   std::mutex m_renderThreadJobsMutex;
+
    uint64_t m_lastGPUFrameLength = 0;
 
 #if BX_PLATFORM_WINDOWS
