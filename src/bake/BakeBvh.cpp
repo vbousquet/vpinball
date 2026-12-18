@@ -249,7 +249,7 @@ bool BakeBvh::IntersectTri(const uint32_t tri, const Vertex3Ds &ro, const Vertex
    if (v < 0.f || u + v > 1.f)
       return false;
    const float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-   if (t <= 0.f || t >= maxDist || t >= hit.dist)
+   if (t < 0.f || t >= maxDist || t >= hit.dist)
       return false;
    hit.dist = t;
    hit.u = u;

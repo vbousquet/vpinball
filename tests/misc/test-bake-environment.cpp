@@ -79,6 +79,37 @@ void AppendVerticalWall(BakeScene &scene, const float x)
    scene.parts.push_back(part);
 }
 
+void AppendHorizontalFloor(BakeScene &scene, const float z)
+{
+   BakeScene::MaterialData material;
+   material.opacity = 1.f;
+   material.opacityActive = false;
+   const int materialIndex = static_cast<int>(scene.materials.size());
+   scene.materials.push_back(material);
+
+   BakeScene::PartSpan part;
+   part.name = "HorizontalFloor";
+   part.type = eItemPrimitive;
+   part.stableKey = static_cast<uint32_t>(scene.parts.size() + 1);
+   part.materialIndex = materialIndex;
+   part.receiver = false;
+   part.occluder = true;
+   part.firstVertex = static_cast<uint32_t>(scene.vertices.size());
+   part.vertexCount = 4;
+   part.firstIndex = static_cast<uint32_t>(scene.indices.size());
+   part.indexCount = 6;
+
+   const uint32_t base = static_cast<uint32_t>(scene.vertices.size());
+   scene.vertices.push_back({ -100.f, -100.f, z, 0.f, 0.f, 1.f, 0.f, 0.f });
+   scene.vertices.push_back({ 100.f, -100.f, z, 0.f, 0.f, 1.f, 1.f, 0.f });
+   scene.vertices.push_back({ 100.f, 100.f, z, 0.f, 0.f, 1.f, 1.f, 1.f });
+   scene.vertices.push_back({ -100.f, 100.f, z, 0.f, 0.f, 1.f, 0.f, 1.f });
+   scene.indices.insert(scene.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+   const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size());
+   scene.triPartIndex.insert(scene.triPartIndex.end(), { partIndex, partIndex });
+   scene.parts.push_back(part);
+}
+
 BakeScene MakeCardScene(const float opacity, const bool opacityActive, const int cardCount = 1)
 {
    BakeScene scene;
@@ -143,6 +174,17 @@ TEST_CASE("Bake environment visibility kernel")
       CHECK(sample.visibility < 0.95f);
       CHECK(sample.bentX < -0.01f);
       CHECK(sample.bentZ > 0.2f);
+   }
+
+   SUBCASE("contact floor occludes the downward half of a vertical wall hemisphere")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 0.f);
+      AppendVerticalWall(scene, 0.f);
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeAOSample sample = BakeEnvironmentAO::SampleAOAndBentNormal(scene, bvh, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 64, 123, 0.5f, 2000.f, false);
+      CHECK(sample.visibility > 0.25f);
+      CHECK(sample.visibility < 0.65f);
    }
 
    SUBCASE("opaque and translucent overhead cards have ordered visibility")

@@ -160,6 +160,34 @@ float CoverageAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
    return clamp(materialCoverage * textureCoverage, 0.f, 1.f);
 }
 
+void ShadingNormalAtHit(const BakeScene &scene, const BakeBvh::Hit &hit, float &nx, float &ny, float &nz)
+{
+   const uint32_t ia = scene.indices[3 * hit.tri + 0];
+   const uint32_t ib = scene.indices[3 * hit.tri + 1];
+   const uint32_t ic = scene.indices[3 * hit.tri + 2];
+   const Vertex3D_NoTex2 &a = scene.vertices[ia];
+   const Vertex3D_NoTex2 &b = scene.vertices[ib];
+   const Vertex3D_NoTex2 &c = scene.vertices[ic];
+   const float w = 1.f - hit.u - hit.v;
+   nx = w * a.nx + hit.u * b.nx + hit.v * c.nx;
+   ny = w * a.ny + hit.u * b.ny + hit.v * c.ny;
+   nz = w * a.nz + hit.u * b.nz + hit.v * c.nz;
+   float len2 = nx * nx + ny * ny + nz * nz;
+   if (len2 < 1e-12f)
+   {
+      const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+      const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+      nx = e1y * e2z - e1z * e2y;
+      ny = e1z * e2x - e1x * e2z;
+      nz = e1x * e2y - e1y * e2x;
+      len2 = nx * nx + ny * ny + nz * nz;
+   }
+   const float invLen = 1.f / sqrtf(max(len2, 1e-12f));
+   nx *= invLen;
+   ny *= invLen;
+   nz *= invLen;
+}
+
 BakeAOSample SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,
    const uint32_t hemisphereSamples, const uint32_t firstSample, const uint32_t sampleCount, const uint64_t seed, const float surfaceBias, const float maxDistance,
    const bool stochastic, uint32_t *rayCount, bool *hitTranslucent)
@@ -261,11 +289,16 @@ float BakeEnvironmentAO::ShadowTransmittance(const BakeScene &scene, const BakeB
          break;
       if (hit.dist <= stepEpsilon)
       {
-         ro.x += direction.x * stepEpsilon;
-         ro.y += direction.y * stepEpsilon;
-         ro.z += direction.z * stepEpsilon;
-         remaining -= stepEpsilon;
-         continue;
+         float hitNX, hitNY, hitNZ;
+         ShadingNormalAtHit(scene, hit, hitNX, hitNY, hitNZ);
+         if (direction.x * hitNX + direction.y * hitNY + direction.z * hitNZ >= 0.f)
+         {
+            ro.x += direction.x * stepEpsilon;
+            ro.y += direction.y * stepEpsilon;
+            ro.z += direction.z * stepEpsilon;
+            remaining -= stepEpsilon;
+            continue;
+         }
       }
 
       const float coverage = CoverageAtHit(scene, hit);
