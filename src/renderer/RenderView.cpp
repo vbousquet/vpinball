@@ -10,6 +10,7 @@
 #include "parts/ball.h"
 #include "parts/pintable.h"
 #include "physics/cabinet/NudgeHandler.h"
+#include "bake/BakeRuntime.h"
 #include "renderer/RenderCommand.h"
 #include "renderer/RenderDevice.h"
 #include "renderer/RenderPass.h"
@@ -1108,6 +1109,24 @@ void RenderView::RenderDynamics()
 
    for (size_t i = 0; i < r->m_table->m_vrenderprobe.size(); ++i)
       r->m_table->m_vrenderprobe[i]->ApplyAreaOfInterest();
+
+   // Static environment bake overlay. It is recorded with the dynamic commands so depth written by
+   // regular opaque dynamic objects can correctly mask it; RenderPass sorting keeps it after them.
+   const InfoMode infoMode = g_pplayer->GetInfoMode();
+   BakeRuntime::OverlayMode bakeOverlay = BakeRuntime::OverlayMode::None;
+   if (infoMode == IF_BAKE_UV)
+      bakeOverlay = BakeRuntime::OverlayMode::UV;
+   else if (infoMode == IF_BAKE_AO)
+      bakeOverlay = BakeRuntime::OverlayMode::AO;
+   else if (r->GetAOMode() == 3 && (infoMode == IF_NONE || infoMode == IF_FPS || infoMode == IF_PROFILING))
+      bakeOverlay = BakeRuntime::OverlayMode::Apply;
+   BakeRuntime *const bakeRuntime = r->GetBakeRuntime();
+   if (!isBackdropEdit && m_shadeMode == ShadeMode::Default && bakeOverlay != BakeRuntime::OverlayMode::None && bakeRuntime != nullptr)
+   {
+      SetSpaceReference(PartGroupData::SpaceReference::Playfield, false);
+      UpdateBasicShaderMatrix();
+      bakeRuntime->Render(rd, bakeOverlay, r->m_table->m_AOScale);
+   }
 }
 
 void RenderView::DrawBackground()

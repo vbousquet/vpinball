@@ -63,6 +63,8 @@ enum InfoMode
    IF_AO_ONLY,
    IF_LIGHT_BUFFER_ONLY,
    IF_RENDER_PROBES,
+   IF_BAKE_UV,
+   IF_BAKE_AO,
    IF_INVALID
 };
 

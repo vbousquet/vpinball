@@ -16,6 +16,8 @@
 #include "parts/pintable.h"
 #include "physics/cabinet/NudgeHandler.h"
 #include "renderer/Anaglyph.h"
+#include "renderer/AOMode.h"
+#include "bake/BakeRuntime.h"
 #include "renderer/Shader.h"
 #include "renderer/RenderCommand.h"
 #include "renderer/RenderDevice.h"
@@ -74,6 +76,9 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
       // TODO better error handling => just let the exception up ?
       throw(E_FAIL);
    }
+#if defined(ENABLE_BGFX)
+   m_bakeRuntime = std::make_unique<BakeRuntime>(m_renderDevice);
+#endif
 
    if (const bool isHdr2020 = (g_pplayer->m_vrDevice == nullptr) && m_renderDevice->m_outputWnd[0]->IsWCGBackBuffer(); isHdr2020)
    {
@@ -372,6 +377,8 @@ void Renderer::SetTable(PinTable* const table)
    const Texture* const previousEnvImage = m_table->GetImage(m_table->m_envImage);
    m_table = table;
    m_sceneLighting.SetTable(table);
+   if (m_bakeRuntime)
+      m_bakeRuntime->Reset();
 
    // Drop renderable initialization requests targeting the previous table
    m_renderableToInit.clear();
@@ -438,6 +445,7 @@ RenderTarget* Renderer::EnableCapturePlayfieldOutput(int width, int height, cons
 Renderer::~Renderer()
 {
    m_gpu_profiler.Shutdown();
+   m_bakeRuntime = nullptr;
    m_ballMeshBuffer = nullptr;
 #ifdef DEBUG_BALL_SPIN
    m_ballDebugPoints = nullptr;
@@ -1594,12 +1602,14 @@ void Renderer::DisableStaticPrePass(const bool disable)
       view->SetStaticPrepassDisabled(disable);
 }
 
-void Renderer::MarkStaticsDirty()
+void Renderer::MarkStaticsDirty(const bool invalidateBake)
 {
    // The accumulated static part prerender (and the static render probes, which are dirtied with it) is
    // stale: the views re-accumulate it on their next render. Views not using the prepass ignore the flag.
    for (RenderView* view : m_renderViews)
       view->MarkPrepassDirty();
+   if (invalidateBake && m_bakeRuntime)
+      m_bakeRuntime->Invalidate();
 }
 
 
@@ -1714,6 +1724,13 @@ void Renderer::Render3DScene()
    for (auto renderable : m_renderableToSetup)
       renderable->RenderSetup(this);
    m_renderableToSetup.clear();
+
+#if defined(ENABLE_BGFX)
+   // The bake runtime consumes the initialized rest-pose table state. Baking also runs when a bake
+   // inspection mode is active, independently of the selected ambient-occlusion mode.
+   const InfoMode infoMode = g_pplayer != nullptr ? g_pplayer->GetInfoMode() : IF_NONE;
+   m_bakeRuntime->Update(m_table, GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO);
+#endif
 
    // Setup ball rendering: collect all lights that can reflect on balls
    m_ballTrailMeshBufferPos = 0;
@@ -2598,27 +2615,52 @@ void Renderer::SetPFReflectionMode(RenderProbe::ReflectionMode mode)
    if (m_maxReflectionMode == mode)
       return;
    m_maxReflectionMode = mode;
-   MarkStaticsDirty(); // Static reflections are baked into the accumulated static prerender
+   MarkStaticsDirty(false); // Static reflections are baked into the accumulated static prerender, but do not affect the geometry bake
+}
+
+int Renderer::GetSelectedAOMode() const
+{
+   return static_cast<int>(DecodeAOMode(m_disableAO, m_dynamicAO));
 }
 
 void Renderer::SetAOMode(int mode)
 {
-   if (GetSelectedAOMode() == mode)
+   const int previousMode = GetSelectedAOMode();
+   if (previousMode == mode)
       return;
-   m_disableAO = (mode == 0);
-   m_dynamicAO = (mode == 2);
-   MarkStaticsDirty(); // Static AO is baked into the accumulated static prerender
+   EncodeAOMode(static_cast<AOMode>(mode), m_disableAO, m_dynamicAO);
+   // Static SSAO is composited in the accumulated static prerender. Baked AO is an independent
+   // overlay, so switching to/from it must not invalidate the bake itself.
+   if (previousMode == static_cast<int>(AOMode::Static) || mode == static_cast<int>(AOMode::Static))
+      MarkStaticsDirty(false);
 }
 
-int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic
+int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic, 3=Baked
 {
    // We must evaluate this dynamically since AO scale and enabled/disable can be changed from script
-   if (m_disableAO || !m_table->m_enableAO || !m_renderDevice->DepthBufferReadBackAvailable() || m_table->m_AOScale == 0.f)
+   const AOMode selected = DecodeAOMode(m_disableAO, m_dynamicAO);
+   if (selected == AOMode::Disabled || !m_table->m_enableAO || m_table->m_AOScale == 0.f)
       return 0;
-   // The existing implementation suffers from high temporal artefacts that make it unsuitable for dynamic camera situations
-   if (m_stereo3D == STEREO_VR)
+
+   if (selected == AOMode::Baked)
+   {
+#if defined(ENABLE_BGFX)
+      // The overlay is view-independent and participates in regular opaque sorting, so it works
+      // both with the accumulated static prepass and with direct static/dynamic rendering (VR).
+      return static_cast<int>(AOMode::Baked);
+#else
+      // Without BGFX there is no bake overlay: gracefully fall back to static SSAO when that path
+      // is valid, otherwise disable AO.
+      const bool staticValid = m_stereo3D != STEREO_VR && m_renderDevice->DepthBufferReadBackAvailable() && IsUsingStaticPrepass();
+      return staticValid ? static_cast<int>(AOMode::Static) : 0;
+#endif
+   }
+
+   // The SSAO implementations need depth readback. The existing implementation suffers from high
+   // temporal artefacts that make it unsuitable for dynamic camera situations.
+   if (!m_renderDevice->DepthBufferReadBackAvailable() || m_stereo3D == STEREO_VR)
       return 0;
-   if (m_dynamicAO)
-      return 2;
-   return IsUsingStaticPrepass() ? 1 : 0; // If AO is static prepass only, and we are running without it, disable AO
+   if (selected == AOMode::Dynamic)
+      return static_cast<int>(AOMode::Dynamic);
+   return IsUsingStaticPrepass() ? static_cast<int>(AOMode::Static) : 0; // If AO is static prepass only, and we are running without it, disable AO
 }
