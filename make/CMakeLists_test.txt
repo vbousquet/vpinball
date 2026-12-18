@@ -92,6 +92,7 @@ set(VPX_TEST_SOURCES
    tests/plugins/plugins/test-resuribuilder.cpp
    tests/plugins/plugins/test-resuriresolver.cpp
    tests/plugins/upscaledmd/test-upscalers.cpp
+   tests/render/test-bake-gpu.cpp
    tests/render/test-base-render.cpp
    tests/render/test-ball-lights-render.cpp
    tests/render/test-envmap-render.cpp

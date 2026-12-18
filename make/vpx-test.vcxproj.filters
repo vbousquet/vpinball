@@ -278,6 +278,9 @@
     <ClCompile Include="../../tests/render/test-base-render.cpp">
       <Filter>render</Filter>
     </ClCompile>
+    <ClCompile Include="../../tests/render/test-bake-gpu.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
     <ClCompile Include="../../tests/render/test-mirror-render.cpp">
       <Filter>render</Filter>
     </ClCompile>
