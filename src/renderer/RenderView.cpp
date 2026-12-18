@@ -92,6 +92,8 @@ void RenderView::ReleaseTargets()
    m_pPostProcessRenderTarget3 = nullptr;
    delete m_pReflectionBufferTexture;
    m_pReflectionBufferTexture = nullptr;
+   delete m_pBakeDataTexture;
+   m_pBakeDataTexture = nullptr;
    delete m_pMotionBlurBufferTexture;
    m_pMotionBlurBufferTexture = nullptr;
    delete m_pOffscreenVRLeft;
@@ -189,7 +191,7 @@ void RenderView::ResizeRenderTargets()
 
    // Frames already submitted may still reference the previous targets: release them at the end of the frame being prepared
    vector<RenderTarget*> released { m_pOffscreenBackBufferTexture1, m_pOffscreenBackBufferTexture2, m_pOffscreenMSAABackBufferTexture, m_pBloomBufferTexture, m_pBloomTmpBufferTexture,
-      m_pPostProcessRenderTarget1, m_pPostProcessRenderTarget2, m_pPostProcessRenderTarget3, m_pReflectionBufferTexture, m_pMotionBlurBufferTexture, m_pAORenderTarget1, m_pAORenderTarget2,
+      m_pPostProcessRenderTarget1, m_pPostProcessRenderTarget2, m_pPostProcessRenderTarget3, m_pReflectionBufferTexture, m_pBakeDataTexture, m_pMotionBlurBufferTexture, m_pAORenderTarget1, m_pAORenderTarget2,
       m_staticPrepassRT };
    std::erase(released, nullptr);
    rd->AddEndOfFrameCmd(
@@ -217,6 +219,7 @@ void RenderView::ResizeRenderTargets()
    m_pPostProcessRenderTarget2 = nullptr;
    m_pPostProcessRenderTarget3 = nullptr;
    m_pReflectionBufferTexture = nullptr;
+   m_pBakeDataTexture = nullptr;
    m_pMotionBlurBufferTexture = nullptr;
    m_pAORenderTarget1 = nullptr;
    m_pAORenderTarget2 = nullptr;
@@ -866,6 +869,48 @@ void RenderView::SetStaticPrepassDisabled(const bool disable)
    m_isStaticPrepassDirty |= wasUsingStaticPrepass != IsUsingStaticPrepass();
 }
 
+void RenderView::DisableBakedEnvironmentShading()
+{
+   RenderDevice* const rd = m_renderer->m_renderDevice;
+   rd->m_basicShader->SetVector(ShaderUniform::u_bakeParams, 0.f, 0.00004f, 1.f, 0.f);
+   rd->m_basicShader->SetTextureNull(ShaderUniform::tex_bake_data);
+}
+
+bool RenderView::RenderBakedEnvironmentData(const string& scenePassName, RenderTarget* sceneRT)
+{
+#ifdef ENABLE_BGFX
+   Renderer* const r = m_renderer;
+   RenderDevice* const rd = r->m_renderDevice;
+   BakeRuntime* const bakeRuntime = r->GetBakeRuntime();
+   if (r->GetAOMode() != 3 || bakeRuntime == nullptr || sceneRT == nullptr || bakeRuntime->GetStatus().state != BakeRuntime::State::Complete)
+      return false;
+
+   if (m_pBakeDataTexture == nullptr)
+   {
+      const RenderTarget* const backBuffer = GetBackBufferTexture();
+      m_pBakeDataTexture = new RenderTarget(rd, backBuffer->m_type, "BakeData"s, backBuffer->GetWidth(), backBuffer->GetHeight(), colorFormat::RGBA16F, true, 1,
+         "Failed to create baked environment data target");
+   }
+
+   // The consolidated bake mesh and its bent normals are stored in playfield space.
+   SetSpaceReference(PartGroupData::SpaceReference::Playfield, false);
+   UpdateBasicShaderMatrix();
+   rd->SetRenderTarget("Bake Data"s, m_pBakeDataTexture, false, true);
+   rd->Clear(clearType::TARGET | clearType::ZBUFFER, 0x00000000);
+   const bool rendered = bakeRuntime->RenderDataPrepass(rd);
+   rd->SetRenderTarget(scenePassName, sceneRT, true, true);
+   if (!rendered)
+      return false;
+
+   rd->AddRenderTargetDependency(m_pBakeDataTexture);
+   rd->m_basicShader->SetTexture(ShaderUniform::tex_bake_data, m_pBakeDataTexture->GetColorSampler());
+   rd->m_basicShader->SetVector(ShaderUniform::u_bakeParams, clamp(r->m_table->m_AOScale, 0.f, 1.f), 0.00004f, 0.002f, 1.f);
+   return true;
+#else
+   return false;
+#endif
+}
+
 void RenderView::RenderStatics()
 {
    Renderer* const r = m_renderer;
@@ -933,9 +978,14 @@ void RenderView::RenderStatics()
       rd->SetRenderTarget("PreRender Background"s, sampleRT, isFirstSample, true);
       DrawBackground();
 
-      rd->SetRenderTarget("PreRender Draw"s, sampleRT, true, true); // Force new pass to avoid sorting background rendering draw calls with 3D rendering draw calls
       UpdateBasicShaderMatrix();
+      if (!RenderBakedEnvironmentData("PreRender Draw"s, sampleRT))
+      {
+         rd->SetRenderTarget("PreRender Draw"s, sampleRT, true, true); // Force new pass to avoid sorting background rendering draw calls with 3D rendering draw calls
+         DisableBakedEnvironmentShading();
+      }
       m_renderer->DrawStatics();
+      DisableBakedEnvironmentShading();
 
       if (!isFirstSample)
          ApplyViewJitter(-u1, -u2); // Restore the unjittered projection
@@ -1098,19 +1148,27 @@ void RenderView::RenderDynamics()
    r->m_render_mask = IsUsingStaticPrepass() ? Renderer::DYNAMIC_ONLY : Renderer::DEFAULT;
    if (!isBackdropEdit)
       DrawBulbLightBuffer();
+   if ((r->m_render_mask & Renderer::DYNAMIC_ONLY) == 0 && !isBackdropEdit)
+   {
+      if (!RenderBakedEnvironmentData("Render Scene"s, GetMSAABackBufferTexture()))
+         DisableBakedEnvironmentShading();
+   }
+   else
+      DisableBakedEnvironmentShading();
    for (auto renderable : r->GetPartsInRenderOrder())
    {
       if (isBackdropEdit && !renderable->m_desktopBackdrop)
          continue;
       r->RenderItem(renderable, m_noBackdrop);
    }
+   DisableBakedEnvironmentShading();
 
    rd->m_basicShader->SetTextureNull(ShaderUniform::tex_base_transmission); // need to reset the bulb light texture, as its used as render target for bloom again
 
    for (size_t i = 0; i < r->m_table->m_vrenderprobe.size(); ++i)
       r->m_table->m_vrenderprobe[i]->ApplyAreaOfInterest();
 
-   // Static environment bake overlay. It is recorded with the dynamic commands so depth written by
+   // Static environment bake inspection. It is recorded with the dynamic commands so depth written by
    // regular opaque dynamic objects can correctly mask it; RenderPass sorting keeps it after them.
    const InfoMode infoMode = g_pplayer->GetInfoMode();
    BakeRuntime::OverlayMode bakeOverlay = BakeRuntime::OverlayMode::None;
@@ -1118,8 +1176,8 @@ void RenderView::RenderDynamics()
       bakeOverlay = BakeRuntime::OverlayMode::UV;
    else if (infoMode == IF_BAKE_AO)
       bakeOverlay = BakeRuntime::OverlayMode::AO;
-   else if (r->GetAOMode() == 3 && (infoMode == IF_NONE || infoMode == IF_FPS || infoMode == IF_PROFILING))
-      bakeOverlay = BakeRuntime::OverlayMode::Apply;
+   else if (infoMode == IF_BAKE_BENT_NORMAL)
+      bakeOverlay = BakeRuntime::OverlayMode::BentNormal;
    BakeRuntime *const bakeRuntime = r->GetBakeRuntime();
    if (!isBackdropEdit && m_shadeMode == ShadeMode::Default && bakeOverlay != BakeRuntime::OverlayMode::None && bakeRuntime != nullptr)
    {

@@ -1273,7 +1273,7 @@ ProfilingMode Player::GetProfilingMode() const
 bool Player::ShowFPSonly() const
 {
    const InfoMode mode = GetInfoMode();
-   return mode == IF_FPS || mode == IF_STATIC_ONLY || mode == IF_AO_ONLY || mode == IF_BAKE_UV || mode == IF_BAKE_AO;
+   return mode == IF_FPS || mode == IF_STATIC_ONLY || mode == IF_AO_ONLY || mode == IF_BAKE_UV || mode == IF_BAKE_AO || mode == IF_BAKE_BENT_NORMAL;
 }
 
 bool Player::ShowStats() const

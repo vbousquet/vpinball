@@ -160,7 +160,7 @@ float CoverageAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
    return clamp(materialCoverage * textureCoverage, 0.f, 1.f);
 }
 
-float SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,
+BakeAOSample SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,
    const uint32_t hemisphereSamples, const uint32_t firstSample, const uint32_t sampleCount, const uint64_t seed, const float surfaceBias, const float maxDistance,
    const bool stochastic, uint32_t *rayCount, bool *hitTranslucent)
 {
@@ -169,7 +169,7 @@ float SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x
    if (hitTranslucent)
       *hitTranslucent = false;
    if (!IsPowerOfTwo(hemisphereSamples) || hemisphereSamples == 0 || sampleCount == 0)
-      return 0.f;
+      return {};
 
    float tx, ty, tz, bx, by, bz;
    TangentBasis(nx, ny, nz, tx, ty, tz, bx, by, bz);
@@ -179,6 +179,9 @@ float SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x
    const uint64_t sequenceHash = HashU64(seed ^ 0xC2B2AE3D27D4EB4Full);
    uint64_t rngState = sequenceHash ? sequenceHash : 0x9E3779B97F4A7C15ull;
    double visibility = 0.0;
+   double bentX = 0.0;
+   double bentY = 0.0;
+   double bentZ = 0.0;
    uint32_t rays = 0;
    bool translucent = false;
 
@@ -213,6 +216,9 @@ float SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x
       bool hitPartlyTransparent = false;
       const float transmission = BakeEnvironmentAO::ShadowTransmittance(scene, bvh, Vertex3Ds(ox, oy, oz), Vertex3Ds(dx, dy, dz), maxDistance, &hitPartlyTransparent);
       visibility += transmission;
+      bentX += static_cast<double>(dx) * transmission;
+      bentY += static_cast<double>(dy) * transmission;
+      bentZ += static_cast<double>(dz) * transmission;
       translucent |= hitPartlyTransparent;
       rays++;
    }
@@ -221,7 +227,16 @@ float SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const float x
       *rayCount = rays;
    if (hitTranslucent)
       *hitTranslucent = translucent;
-   return rays != 0 ? clamp(static_cast<float>(visibility / static_cast<double>(rays)), 0.f, 1.f) : 0.f;
+   BakeAOSample result;
+   if (rays != 0)
+   {
+      const double invRays = 1.0 / static_cast<double>(rays);
+      result.visibility = clamp(static_cast<float>(visibility * invRays), 0.f, 1.f);
+      result.bentX = static_cast<float>(bentX * invRays);
+      result.bentY = static_cast<float>(bentY * invRays);
+      result.bentZ = static_cast<float>(bentZ * invRays);
+   }
+   return result;
 }
 
 } // namespace
@@ -268,17 +283,32 @@ float BakeEnvironmentAO::ShadowTransmittance(const BakeScene &scene, const BakeB
    return clamp(transmittance, 0.f, 1.f);
 }
 
+BakeAOSample BakeEnvironmentAO::SampleAOAndBentNormal(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny,
+   const float nz, const uint32_t hemisphereSamples, const uint64_t seed, const float surfaceBias, const float maxDistance, const bool stochastic, uint32_t *rayCount,
+   bool *hitTranslucent)
+{
+   return SampleAOInternal(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, 0, hemisphereSamples, seed, surfaceBias, maxDistance, stochastic, rayCount, hitTranslucent);
+}
+
 float BakeEnvironmentAO::SampleAO(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,
    const uint32_t hemisphereSamples, const uint64_t seed, const float surfaceBias, const float maxDistance, const bool stochastic, uint32_t *rayCount, bool *hitTranslucent)
 {
-   return SampleAOInternal(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, 0, hemisphereSamples, seed, surfaceBias, maxDistance, stochastic, rayCount, hitTranslucent);
+   return SampleAOAndBentNormal(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, seed, surfaceBias, maxDistance, stochastic, rayCount, hitTranslucent).visibility;
+}
+
+BakeAOSample BakeEnvironmentAO::SampleAOAndBentNormalChunk(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny,
+   const float nz, const uint32_t hemisphereSamples, const uint32_t firstSample, const uint32_t sampleCount, const uint64_t seed, const float surfaceBias, const float maxDistance,
+   uint32_t *rayCount, bool *hitTranslucent)
+{
+   return SampleAOInternal(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, firstSample, sampleCount, seed, surfaceBias, maxDistance, false, rayCount, hitTranslucent);
 }
 
 float BakeEnvironmentAO::SampleAOChunk(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,
    const uint32_t hemisphereSamples, const uint32_t firstSample, const uint32_t sampleCount, const uint64_t seed, const float surfaceBias, const float maxDistance, uint32_t *rayCount,
    bool *hitTranslucent)
 {
-   return SampleAOInternal(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, firstSample, sampleCount, seed, surfaceBias, maxDistance, false, rayCount, hitTranslucent);
+   return SampleAOAndBentNormalChunk(scene, bvh, x, y, z, nx, ny, nz, hemisphereSamples, firstSample, sampleCount, seed, surfaceBias, maxDistance, rayCount, hitTranslucent)
+      .visibility;
 }
 
 BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const BakeUvLayout &uv, const BakeEnvironmentAOOptions &options)
@@ -309,7 +339,7 @@ BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const Bake
 
    const auto bakeStart = Clock::now();
    const size_t pixelCount = static_cast<size_t>(uv.width) * uv.height;
-   result.ao.assign(pixelCount, 0);
+   result.bakeData.assign(pixelCount * 4, 255);
    BakeBvh bvh(scene.vertices, scene.indices);
 
    std::atomic<uint32_t> nextRow { 0 };
@@ -339,10 +369,10 @@ BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const Bake
             const BakeReceiverTexel &texel = result.surface.texels[pixel];
             uint32_t rays = 0;
             bool translucent = false;
-            const float ao = SampleAO(scene, bvh, texel.x, texel.y, texel.z, texel.nx, texel.ny, texel.nz, options.hemisphereSamples, pixel + 1, options.surfaceBias,
-               options.maxDistance, false, &rays, &translucent);
-            const uint32_t ao256 = static_cast<uint32_t>(lroundf(ao * 255.f));
-            result.ao[pixel] = static_cast<uint8_t>(ao256);
+            const BakeAOSample sample = SampleAOAndBentNormal(scene, bvh, texel.x, texel.y, texel.z, texel.nx, texel.ny, texel.nz, options.hemisphereSamples, pixel + 1,
+               options.surfaceBias, options.maxDistance, false, &rays, &translucent);
+            const uint32_t ao256 = static_cast<uint32_t>(lroundf(sample.visibility * 255.f));
+            BakeSurface::EncodeBakeDataRGBA(&result.bakeData[pixel * 4], sample.visibility, sample.bentX, sample.bentY, sample.bentZ, texel.nx, texel.ny, texel.nz);
             receiverTexels++;
             emittedRays += rays;
             fullyOpen += ao256 == 255 ? 1 : 0;
@@ -370,12 +400,11 @@ BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const Bake
       thread.join();
    result.bakeSeconds = std::chrono::duration<double>(Clock::now() - bakeStart).count();
 
-   result.ao = BakeSurface::DenoiseAO(result.ao, result.surface, 2);
+   result.bakeData = BakeSurface::DenoiseBakeData(result.bakeData, result.surface, 2);
 
    const auto dilationStart = Clock::now();
-   BakeSurface::DilateR8(result.ao, result.surface.coverage, uv.width, uv.height, options.dilationTexels);
+   BakeSurface::DilateRGBA(result.bakeData, result.surface.coverage, uv.width, uv.height, options.dilationTexels);
    result.dilationSeconds = std::chrono::duration<double>(Clock::now() - dilationStart).count();
-
    double sumAO = 0.0;
    uint8_t finalMin = 255;
    uint8_t finalMax = 0;
@@ -383,7 +412,7 @@ BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const Bake
    {
       if (result.surface.coverage[pixel] == 0)
          continue;
-      const uint8_t v = result.ao[pixel];
+      const uint8_t v = result.bakeData[pixel * 4 + 3];
       sumAO += static_cast<double>(v) * (1.0 / 255.0);
       finalMin = std::min(finalMin, v);
       finalMax = std::max(finalMax, v);
@@ -397,16 +426,8 @@ BakeEnvironmentAOBake BakeEnvironmentAO::Bake(const BakeScene &scene, const Bake
    result.stats.meanAO = receiverTexels != 0 ? sumAO / static_cast<double>(receiverTexels) : 0.0;
    result.stats.minAO = receiverTexels != 0 ? static_cast<float>(finalMin) * (1.f / 255.f) : 1.f;
    result.stats.maxAO = receiverTexels != 0 ? static_cast<float>(finalMax) * (1.f / 255.f) : 0.f;
-   result.stats.payloadBytes = result.ao.size();
+   result.stats.payloadBytes = result.bakeData.size();
    result.success = true;
    result.totalSeconds = std::chrono::duration<double>(Clock::now() - totalStart).count();
    return result;
-}
-
-vector<uint8_t> BakeEnvironmentAO::ExtractDenseRGB(const BakeEnvironmentAOBake &bake)
-{
-   vector<uint8_t> rgb(static_cast<size_t>(bake.width) * bake.height * 3, 0);
-   for (size_t i = 0; i < bake.ao.size() && i * 3 + 2 < rgb.size(); i++)
-      rgb[i * 3 + 0] = rgb[i * 3 + 1] = rgb[i * 3 + 2] = bake.ao[i];
-   return rgb;
 }

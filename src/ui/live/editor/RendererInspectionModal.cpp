@@ -57,6 +57,7 @@ void RendererInspectionModal::Render()
 #if defined(ENABLE_BGFX)
       ImGui::RadioButton("Bake UV layer", &m_passSelection, IF_BAKE_UV);
       ImGui::RadioButton("Bake AO layer", &m_passSelection, IF_BAKE_AO);
+      ImGui::RadioButton("Bake bent-normal layer", &m_passSelection, IF_BAKE_BENT_NORMAL);
 #endif
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {
@@ -73,7 +74,7 @@ void RendererInspectionModal::Render()
       }
 
 #if defined(ENABLE_BGFX)
-      if (m_passSelection == IF_BAKE_UV || m_passSelection == IF_BAKE_AO)
+      if (m_passSelection == IF_BAKE_UV || m_passSelection == IF_BAKE_AO || m_passSelection == IF_BAKE_BENT_NORMAL)
       {
          BakeRuntime *const bakeRuntime = m_editor.m_renderer->GetBakeRuntime();
          const BakeRuntime::Status bake = bakeRuntime->GetStatus();

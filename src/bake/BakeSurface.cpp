@@ -101,13 +101,13 @@ BakeReceiverSurface BakeSurface::RasterizeReceivers(const BakeUvLayout &uv)
    return surface;
 }
 
-vector<uint8_t> BakeSurface::DenoiseAO(const vector<uint8_t> &ao, const BakeReceiverSurface &surface, const int radius)
+vector<uint8_t> BakeSurface::DenoiseBakeData(const vector<uint8_t> &data, const BakeReceiverSurface &surface, const int radius)
 {
    const size_t pixelCount = static_cast<size_t>(surface.width) * surface.height;
-   if (!surface.success || ao.size() != pixelCount || surface.coverage.size() != pixelCount || surface.texels.size() != pixelCount)
-      return ao;
+   if (!surface.success || data.size() != pixelCount * 4 || surface.coverage.size() != pixelCount || surface.texels.size() != pixelCount)
+      return data;
 
-   vector<uint8_t> out = ao;
+   vector<uint8_t> out = data;
    for (uint32_t y = 0; y < surface.height; y++)
       for (uint32_t x = 0; x < surface.width; x++)
       {
@@ -115,7 +115,10 @@ vector<uint8_t> BakeSurface::DenoiseAO(const vector<uint8_t> &ao, const BakeRece
          if (surface.coverage[pixel] == 0)
             continue;
          const BakeReceiverTexel &center = surface.texels[pixel];
-         double weighted = 0.0;
+         double weightedAO = 0.0;
+         double weightedNX = 0.0;
+         double weightedNY = 0.0;
+         double weightedNZ = 0.0;
          double weightSum = 0.0;
          for (int dy = -radius; dy <= radius; dy++)
             for (int dx = -radius; dx <= radius; dx++)
@@ -141,16 +144,21 @@ vector<uint8_t> BakeSurface::DenoiseAO(const vector<uint8_t> &ao, const BakeRece
                const double normalWeight = pow(static_cast<double>(normalDot), 8.0);
                const double chartWeight = center.chartIndex == neighbor.chartIndex ? 1.0 : 0.1;
                const double weight = spatialWeight * positionWeight * normalWeight * chartWeight;
-               weighted += weight * static_cast<double>(ao[np]) * (1.0 / 255.0);
+               const uint8_t *sample = &data[np * 4];
+               weightedNX += weight * (static_cast<double>(sample[0]) * (2.0 / 255.0) - 1.0);
+               weightedNY += weight * (static_cast<double>(sample[1]) * (2.0 / 255.0) - 1.0);
+               weightedNZ += weight * (static_cast<double>(sample[2]) * (2.0 / 255.0) - 1.0);
+               weightedAO += weight * static_cast<double>(sample[3]) * (1.0 / 255.0);
                weightSum += weight;
             }
          if (weightSum > 1e-8)
-            out[pixel] = static_cast<uint8_t>(clamp(static_cast<int>(lround((weighted / weightSum) * 255.0)), 0, 255));
+            EncodeBakeDataRGBA(&out[pixel * 4], static_cast<float>(weightedAO / weightSum), static_cast<float>(weightedNX), static_cast<float>(weightedNY),
+               static_cast<float>(weightedNZ), center.nx, center.ny, center.nz);
       }
    return out;
 }
 
-void BakeSurface::DilateR8(vector<uint8_t> &values, vector<uint8_t> valid, const uint32_t width, const uint32_t height, const uint32_t texels)
+void BakeSurface::DilateRGBA(vector<uint8_t> &values, vector<uint8_t> valid, const uint32_t width, const uint32_t height, const uint32_t texels)
 {
    static constexpr int dx[8] = { -1, 0, 1, -1, 1, -1, 0, 1 };
    static constexpr int dy[8] = { -1, -1, -1, 0, 0, 1, 1, 1 };
@@ -173,7 +181,7 @@ void BakeSurface::DilateR8(vector<uint8_t> &values, vector<uint8_t> valid, const
                const size_t no = static_cast<size_t>(ny) * width + nx;
                if (srcValid[no] != 0)
                {
-                  values[o] = srcValues[no];
+                  memcpy(&values[o * 4], &srcValues[no * 4], 4);
                   valid[o] = 1;
                   break;
                }

@@ -33,9 +33,9 @@ public:
    enum class OverlayMode
    {
       None,
-      Apply,
       UV,
       AO,
+      BentNormal,
    };
 
    struct Status
@@ -66,6 +66,7 @@ public:
    void Reset(); // Table/session changed: cancel and release all bake data
    void Update(PinTable *table, bool requested);
    void Render(RenderDevice *renderDevice, OverlayMode mode, float aoScale);
+   bool RenderDataPrepass(RenderDevice *renderDevice);
 
    Status GetStatus() const;
    bool HasMesh() const { return m_meshBuffer != nullptr; }

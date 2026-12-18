@@ -65,6 +65,7 @@ enum InfoMode
    IF_RENDER_PROBES,
    IF_BAKE_UV,
    IF_BAKE_AO,
+   IF_BAKE_BENT_NORMAL,
    IF_INVALID
 };
 

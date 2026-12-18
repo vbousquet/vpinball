@@ -1729,7 +1729,14 @@ void Renderer::Render3DScene()
    // The bake runtime consumes the initialized rest-pose table state. Baking also runs when a bake
    // inspection mode is active, independently of the selected ambient-occlusion mode.
    const InfoMode infoMode = g_pplayer != nullptr ? g_pplayer->GetInfoMode() : IF_NONE;
-   m_bakeRuntime->Update(m_table, GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO);
+   const bool bakeRequested = GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO || infoMode == IF_BAKE_BENT_NORMAL;
+   m_bakeRuntime->Update(m_table, bakeRequested);
+   const bool bakeComplete = m_bakeRuntime->GetStatus().state == BakeRuntime::State::Complete;
+   // Environment shading is composited into the accumulated static prerender. Since the bake is
+   // asynchronous, refresh that prerender once when the final denoised data becomes available.
+   if (bakeComplete && !m_bakeShadingComplete && GetAOMode() == static_cast<int>(AOMode::Baked))
+      MarkStaticsDirty(false);
+   m_bakeShadingComplete = bakeComplete;
 #endif
 
    // Setup ball rendering: collect all lights that can reflect on balls
@@ -2629,9 +2636,10 @@ void Renderer::SetAOMode(int mode)
    if (previousMode == mode)
       return;
    EncodeAOMode(static_cast<AOMode>(mode), m_disableAO, m_dynamicAO);
-   // Static SSAO is composited in the accumulated static prerender. Baked AO is an independent
-   // overlay, so switching to/from it must not invalidate the bake itself.
-   if (previousMode == static_cast<int>(AOMode::Static) || mode == static_cast<int>(AOMode::Static))
+   // Static SSAO and baked environment shading are composited in the accumulated static prerender.
+   // Baked data itself is persistent, so switching modes must not invalidate the bake.
+   if (previousMode == static_cast<int>(AOMode::Static) || mode == static_cast<int>(AOMode::Static) || previousMode == static_cast<int>(AOMode::Baked)
+      || mode == static_cast<int>(AOMode::Baked))
       MarkStaticsDirty(false);
 }
 
@@ -2645,11 +2653,11 @@ int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic, 3=Baked
    if (selected == AOMode::Baked)
    {
 #if defined(ENABLE_BGFX)
-      // The overlay is view-independent and participates in regular opaque sorting, so it works
-      // both with the accumulated static prepass and with direct static/dynamic rendering (VR).
+      // The screen-space bake data prepass is view-dependent and is regenerated for each render,
+      // so baked environment shading works both with the static prepass and direct rendering (VR).
       return static_cast<int>(AOMode::Baked);
 #else
-      // Without BGFX there is no bake overlay: gracefully fall back to static SSAO when that path
+      // Without BGFX there is no baked environment shading: gracefully fall back to static SSAO when that path
       // is valid, otherwise disable AO.
       const bool staticValid = m_stereo3D != STEREO_VR && m_renderDevice->DepthBufferReadBackAvailable() && IsUsingStaticPrepass();
       return staticValid ? static_cast<int>(AOMode::Static) : 0;

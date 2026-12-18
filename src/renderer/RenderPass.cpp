@@ -142,7 +142,7 @@ void RenderPass::SortCommands()
          const bool insert2 = isInsertLightmap(r2);
          const auto isBakeOverlay = [](const RenderCommand* r) {
             const ShaderTechnique t = r->GetShaderState()->GetTechnique();
-            return t == ShaderTechnique::bake_apply || t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao;
+            return t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao || t == ShaderTechnique::bake_bent_normal;
          };
          const bool bake1 = isBakeOverlay(r1);
          const bool bake2 = isBakeOverlay(r2);

@@ -48,6 +48,37 @@ void AppendCard(BakeScene &scene, const float z, const float opacity, const bool
    scene.parts.push_back(part);
 }
 
+void AppendVerticalWall(BakeScene &scene, const float x)
+{
+   BakeScene::MaterialData material;
+   material.opacity = 1.f;
+   material.opacityActive = false;
+   const int materialIndex = static_cast<int>(scene.materials.size());
+   scene.materials.push_back(material);
+
+   BakeScene::PartSpan part;
+   part.name = "VerticalWall";
+   part.type = eItemPrimitive;
+   part.stableKey = static_cast<uint32_t>(scene.parts.size() + 1);
+   part.materialIndex = materialIndex;
+   part.receiver = false;
+   part.occluder = true;
+   part.firstVertex = static_cast<uint32_t>(scene.vertices.size());
+   part.vertexCount = 4;
+   part.firstIndex = static_cast<uint32_t>(scene.indices.size());
+   part.indexCount = 6;
+
+   const uint32_t base = static_cast<uint32_t>(scene.vertices.size());
+   scene.vertices.push_back({ x, -100.f, 0.f, -1.f, 0.f, 0.f, 0.f, 0.f });
+   scene.vertices.push_back({ x, 100.f, 0.f, -1.f, 0.f, 0.f, 1.f, 0.f });
+   scene.vertices.push_back({ x, 100.f, 100.f, -1.f, 0.f, 0.f, 1.f, 1.f });
+   scene.vertices.push_back({ x, -100.f, 100.f, -1.f, 0.f, 0.f, 0.f, 1.f });
+   scene.indices.insert(scene.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+   const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size());
+   scene.triPartIndex.insert(scene.triPartIndex.end(), { partIndex, partIndex });
+   scene.parts.push_back(part);
+}
+
 BakeScene MakeCardScene(const float opacity, const bool opacityActive, const int cardCount = 1)
 {
    BakeScene scene;
@@ -95,9 +126,23 @@ TEST_CASE("Bake environment visibility kernel")
       BakeScene scene;
       BakeBvh bvh(scene.vertices, scene.indices);
       uint32_t rays = 0;
-      const float ao = BakeEnvironmentAO::SampleAO(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, 123, 0.5f, 2000.f, false, &rays);
+      const BakeAOSample sample = BakeEnvironmentAO::SampleAOAndBentNormal(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, 123, 0.5f, 2000.f, false, &rays);
       CHECK(rays == 64);
-      CHECK(ao == doctest::Approx(1.0f));
+      CHECK(sample.visibility == doctest::Approx(1.0f));
+      CHECK(sample.bentX == doctest::Approx(0.0f).epsilon(0.02));
+      CHECK(sample.bentY == doctest::Approx(0.0f).epsilon(0.02));
+      CHECK(sample.bentZ > 0.4f);
+   }
+
+   SUBCASE("lateral occlusion bends the normal away from the occluder")
+   {
+      BakeScene scene;
+      AppendVerticalWall(scene, 20.f);
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeAOSample sample = BakeEnvironmentAO::SampleAOAndBentNormal(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 128, 123, 0.5f, 2000.f, false);
+      CHECK(sample.visibility < 0.95f);
+      CHECK(sample.bentX < -0.01f);
+      CHECK(sample.bentZ > 0.2f);
    }
 
    SUBCASE("opaque and translucent overhead cards have ordered visibility")
@@ -145,11 +190,27 @@ TEST_CASE("Bake environment visibility kernel")
       BakeScene scene = MakeCardScene(0.4f, true);
       BakeBvh bvh(scene.vertices, scene.indices);
       double accumulated = 0.0;
+      double accumulatedBentX = 0.0;
+      double accumulatedBentY = 0.0;
+      double accumulatedBentZ = 0.0;
+      uint32_t accumulatedRays = 0;
       for (uint32_t chunk = 0; chunk < 8; chunk++)
-         accumulated += BakeEnvironmentAO::SampleAOChunk(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, chunk * 8, 8, 77, 0.5f, 2000.f);
+      {
+         uint32_t chunkRays = 0;
+         const BakeAOSample chunkSample = BakeEnvironmentAO::SampleAOAndBentNormalChunk(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, chunk * 8, 8, 77, 0.5f, 2000.f, &chunkRays);
+         accumulated += chunkSample.visibility;
+         accumulatedBentX += static_cast<double>(chunkSample.bentX) * chunkRays;
+         accumulatedBentY += static_cast<double>(chunkSample.bentY) * chunkRays;
+         accumulatedBentZ += static_cast<double>(chunkSample.bentZ) * chunkRays;
+         accumulatedRays += chunkRays;
+      }
       const float chunked = static_cast<float>(accumulated * (1.0 / 8.0));
-      const float full = BakeEnvironmentAO::SampleAO(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, 77, 0.5f, 2000.f, false);
-      CHECK(chunked == doctest::Approx(full).epsilon(1e-6));
+      const BakeAOSample fullSample = BakeEnvironmentAO::SampleAOAndBentNormal(scene, bvh, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 64, 77, 0.5f, 2000.f, false);
+      CHECK(chunked == doctest::Approx(fullSample.visibility).epsilon(1e-6));
+      REQUIRE(accumulatedRays == 64);
+      CHECK(accumulatedBentX / accumulatedRays == doctest::Approx(fullSample.bentX).epsilon(1e-5));
+      CHECK(accumulatedBentY / accumulatedRays == doctest::Approx(fullSample.bentY).epsilon(1e-5));
+      CHECK(accumulatedBentZ / accumulatedRays == doctest::Approx(fullSample.bentZ).epsilon(1e-5));
    }
 }
 
@@ -189,16 +250,34 @@ TEST_CASE("Bake UV atlas and receiver rasterization")
    constexpr uint32_t dilateHeight = 8;
    vector<uint8_t> valid(dilateWidth * dilateHeight, 0);
    valid[3 + 3 * dilateWidth] = 1;
-   vector<uint8_t> ao(valid.size(), 0);
-   ao[3 + 3 * dilateWidth] = 200;
-   BakeSurface::DilateR8(ao, valid, dilateWidth, dilateHeight, 2);
-   size_t filled = 0;
-   for (const uint8_t v : ao)
-      filled += v != 0 ? 1 : 0;
-   CHECK(filled > 1);
-   CHECK(ao[3 + 3 * dilateWidth] == 200);
-   CHECK(ao[1 + 1 * dilateWidth] == 200);
-   CHECK(ao[5 + 5 * dilateWidth] == 200);
+   vector<uint8_t> validRGBA = valid;
+   vector<uint8_t> rgba(validRGBA.size() * 4, 0);
+   rgba[(3 + 3 * dilateWidth) * 4 + 0] = 10;
+   rgba[(3 + 3 * dilateWidth) * 4 + 1] = 20;
+   rgba[(3 + 3 * dilateWidth) * 4 + 2] = 30;
+   rgba[(3 + 3 * dilateWidth) * 4 + 3] = 40;
+   BakeSurface::DilateRGBA(rgba, validRGBA, dilateWidth, dilateHeight, 2);
+   const size_t dilated = (1 + 1 * dilateWidth) * 4;
+   CHECK(rgba[dilated + 0] == 10);
+   CHECK(rgba[dilated + 1] == 20);
+   CHECK(rgba[dilated + 2] == 30);
+   CHECK(rgba[dilated + 3] == 40);
+}
+
+TEST_CASE("Bake data encoding normalizes bent normals")
+{
+   uint8_t encoded[4] = {};
+   BakeSurface::EncodeBakeDataRGBA(encoded, 0.25f, 0.f, 0.f, 2.f, 1.f, 0.f, 0.f);
+   CHECK(encoded[0] == 128);
+   CHECK(encoded[1] == 128);
+   CHECK(encoded[2] == 255);
+   CHECK(encoded[3] == 64);
+
+   BakeSurface::EncodeBakeDataRGBA(encoded, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f);
+   CHECK(encoded[0] == 255);
+   CHECK(encoded[1] == 128);
+   CHECK(encoded[2] == 128);
+   CHECK(encoded[3] == 255);
 }
 
 TEST_CASE("Bake environment full bake does not self occlude an open receiver")
@@ -219,6 +298,18 @@ TEST_CASE("Bake environment full bake does not self occlude an open receiver")
    CHECK(bake.stats.receiverTexels > 0);
    CHECK(bake.stats.meanAO == doctest::Approx(1.0).epsilon(0.01));
    CHECK(bake.stats.minAO > 0.95f);
+   REQUIRE(bake.bakeData.size() == bake.surface.coverage.size() * 4);
+   double meanBentZ = 0.0;
+   size_t coveredTexels = 0;
+   for (size_t pixel = 0; pixel < bake.surface.coverage.size(); pixel++)
+   {
+      if (bake.surface.coverage[pixel] == 0)
+         continue;
+      meanBentZ += static_cast<double>(bake.bakeData[pixel * 4 + 2]) * (2.0 / 255.0) - 1.0;
+      coveredTexels++;
+   }
+   REQUIRE(coveredTexels > 0);
+   CHECK(meanBentZ / static_cast<double>(coveredTexels) > 0.95);
 }
 
 TEST_CASE("Bake scene extraction")

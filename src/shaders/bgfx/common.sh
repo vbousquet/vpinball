@@ -54,6 +54,28 @@ float sqr(const float v)
     return v*v;
 }
 
+vec2 octEncode(vec3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 p = n.xy;
+    if (n.z < 0.0)
+    {
+        const vec2 signNotZero = vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+        p = (vec2_splat(1.0) - abs(p.yx)) * signNotZero;
+    }
+    return p * 0.5 + vec2_splat(0.5);
+}
+
+vec3 octDecode(vec2 f)
+{
+    f = f * 2.0 - vec2_splat(1.0);
+    vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    const float t = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
 vec2 sqr(const vec2 v)
 {
     return v*v;

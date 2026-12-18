@@ -509,6 +509,7 @@ private:
    bool m_dynamicAO;
    bool m_disableAO;
    std::unique_ptr<BakeRuntime> m_bakeRuntime;
+   bool m_bakeShadingComplete = false;
    std::shared_ptr<Sampler> m_aoDitherSampler = nullptr;
 
    std::shared_ptr<Sampler> m_envSampler = nullptr;

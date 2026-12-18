@@ -53,14 +53,28 @@ struct BakeRuntime::BakeWork
    explicit BakeWork(std::shared_ptr<PreparedData> prepared)
       : prepared(std::move(prepared))
       , sums(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+      , bentSumsX(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+      , bentSumsY(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+      , bentSumsZ(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
       , counts(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
    {
+      for (size_t i = 0; i < sums.size(); i++)
+      {
+         sums[i].store(0, std::memory_order_relaxed);
+         bentSumsX[i].store(0.f, std::memory_order_relaxed);
+         bentSumsY[i].store(0.f, std::memory_order_relaxed);
+         bentSumsZ[i].store(0.f, std::memory_order_relaxed);
+         counts[i].store(0, std::memory_order_relaxed);
+      }
       const uint32_t height = this->prepared->uv.height;
       totalTasks = height * kSampleChunks;
    }
 
    std::shared_ptr<PreparedData> prepared;
    vector<std::atomic<uint32_t>> sums;
+   vector<std::atomic<float>> bentSumsX;
+   vector<std::atomic<float>> bentSumsY;
+   vector<std::atomic<float>> bentSumsZ;
    vector<std::atomic<uint32_t>> counts;
    uint32_t totalTasks = 0;
    Clock::time_point start = Clock::now();
@@ -70,7 +84,7 @@ struct BakeRuntime::BakeWork
    std::atomic<uint64_t> receiverTexels { 0 };
    std::atomic<bool> finalDone { false };
 
-   vector<uint8_t> finalAO;
+   vector<uint8_t> finalBakeData;
    std::mutex finalErrorMutex;
    string finalError;
    double bakeSeconds = 0.0;
@@ -161,22 +175,40 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    prepared->done.store(true, std::memory_order_release);
 }
 
+void EncodeProgressBakeData(const std::shared_ptr<BakeRuntime::BakeWork> &work, const size_t pixel, uint8_t *dst)
+{
+   const BakeReceiverTexel &texel = work->prepared->surface.texels[pixel];
+   const uint32_t count = work->counts[pixel].load(std::memory_order_relaxed);
+   if (count == 0)
+   {
+      BakeSurface::EncodeBakeDataRGBA(dst, 1.f, texel.nx, texel.ny, texel.nz, texel.nx, texel.ny, texel.nz);
+      return;
+   }
+   const double invCount = 1.0 / static_cast<double>(count);
+   const float visibility = static_cast<float>(static_cast<double>(work->sums[pixel].load(std::memory_order_relaxed)) * (invCount / kFixedScale));
+   const float bx = work->bentSumsX[pixel].load(std::memory_order_relaxed) * static_cast<float>(invCount);
+   const float by = work->bentSumsY[pixel].load(std::memory_order_relaxed) * static_cast<float>(invCount);
+   const float bz = work->bentSumsZ[pixel].load(std::memory_order_relaxed) * static_cast<float>(invCount);
+   BakeSurface::EncodeBakeDataRGBA(dst, visibility, bx, by, bz, texel.nx, texel.ny, texel.nz);
+}
+
 void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
 {
    const BakeReceiverSurface &surface = work->prepared->surface;
    const size_t pixelCount = surface.coverage.size();
-   vector<uint8_t> raw(pixelCount, 255);
+   vector<uint8_t> raw(pixelCount * 4);
    for (size_t pixel = 0; pixel < pixelCount; pixel++)
    {
-      const uint32_t count = work->counts[pixel].load(std::memory_order_relaxed);
-      if (surface.coverage[pixel] == 0 || count == 0)
-         continue;
-      const double visibility = static_cast<double>(work->sums[pixel].load(std::memory_order_relaxed)) / (static_cast<double>(count) * kFixedScale);
-      raw[pixel] = static_cast<uint8_t>(clamp(static_cast<int>(lround(visibility * 255.0)), 0, 255));
+      raw[pixel * 4 + 0] = 128;
+      raw[pixel * 4 + 1] = 128;
+      raw[pixel * 4 + 2] = 128;
+      raw[pixel * 4 + 3] = 255;
+      if (surface.coverage[pixel] != 0)
+         EncodeProgressBakeData(work, pixel, &raw[pixel * 4]);
    }
 
-   work->finalAO = BakeSurface::DenoiseAO(raw, surface, 2);
-   BakeSurface::DilateR8(work->finalAO, surface.coverage, surface.width, surface.height, 2);
+   work->finalBakeData = BakeSurface::DenoiseBakeData(raw, surface, 2);
+   BakeSurface::DilateRGBA(work->finalBakeData, surface.coverage, surface.width, surface.height, 2);
 
    double sum = 0.0;
    uint8_t minValue = 255;
@@ -186,7 +218,7 @@ void FinishBake(std::shared_ptr<BakeRuntime::BakeWork> work)
    {
       if (surface.coverage[pixel] == 0)
          continue;
-      const uint8_t v = work->finalAO[pixel];
+      const uint8_t v = work->finalBakeData[pixel * 4 + 3];
       sum += static_cast<double>(v) * (1.0 / 255.0);
       minValue = min(minValue, v);
       maxValue = max(maxValue, v);
@@ -227,11 +259,14 @@ void BakeRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::
          continue;
       const BakeReceiverTexel &texel = surface.texels[pixel];
       uint32_t rays = 0;
-      const float mean = BakeEnvironmentAO::SampleAOChunk(scene, bvh, texel.x, texel.y, texel.z, texel.nx, texel.ny, texel.nz, kHemisphereSamples, firstSample,
-         kSamplesPerChunk, pixel + 1, kSurfaceBias, kMaxRayDistance, &rays);
+      const BakeAOSample sample = BakeEnvironmentAO::SampleAOAndBentNormalChunk(scene, bvh, texel.x, texel.y, texel.z, texel.nx, texel.ny, texel.nz, kHemisphereSamples,
+         firstSample, kSamplesPerChunk, pixel + 1, kSurfaceBias, kMaxRayDistance, &rays);
       if (cancel->load(std::memory_order_acquire))
          return;
-      work->sums[pixel].fetch_add(static_cast<uint32_t>(lroundf(clamp(mean, 0.f, 1.f) * static_cast<float>(rays) * kFixedScale)), std::memory_order_relaxed);
+      work->sums[pixel].fetch_add(static_cast<uint32_t>(lroundf(clamp(sample.visibility, 0.f, 1.f) * static_cast<float>(rays) * kFixedScale)), std::memory_order_relaxed);
+      work->bentSumsX[pixel].fetch_add(sample.bentX * static_cast<float>(rays), std::memory_order_relaxed);
+      work->bentSumsY[pixel].fetch_add(sample.bentY * static_cast<float>(rays), std::memory_order_relaxed);
+      work->bentSumsZ[pixel].fetch_add(sample.bentZ * static_cast<float>(rays), std::memory_order_relaxed);
       work->counts[pixel].fetch_add(rays, std::memory_order_relaxed);
       work->emittedRays.fetch_add(rays, std::memory_order_relaxed);
       if (chunk == 0)
@@ -377,7 +412,7 @@ void BakeRuntime::PublishPreparedData()
    std::shared_ptr<IndexBuffer> indexBuffer = std::make_shared<IndexBuffer>(m_renderDevice, m_prepared->gpuIndices);
    m_meshBuffer = std::make_shared<MeshBuffer>("BakeAO.Receivers"s, vertexBuffer, indexBuffer, true);
 
-   std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::BW);
+   std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::RGBA);
    std::shared_ptr<BaseTexture> uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
    if (initialAO == nullptr || uvTexture == nullptr)
    {
@@ -387,7 +422,14 @@ void BakeRuntime::PublishPreparedData()
       m_status.error = "Failed to allocate the bake atlas textures"s;
       return;
    }
-   memset(initialAO->data(), 255, static_cast<size_t>(width) * height);
+   uint8_t *const initialPixels = static_cast<uint8_t *>(initialAO->data());
+   for (size_t pixel = 0, count = static_cast<size_t>(width) * height; pixel < count; pixel++)
+   {
+      initialPixels[pixel * 4 + 0] = 128;
+      initialPixels[pixel * 4 + 1] = 128;
+      initialPixels[pixel * 4 + 2] = 128;
+      initialPixels[pixel * 4 + 3] = 255;
+   }
    initialAO->SetName("BakeAO.Atlas"s);
    initialAO->SetIsOpaque(true);
    m_aoSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.Atlas"s, initialAO, true);
@@ -464,21 +506,12 @@ void BakeRuntime::UpdatePreview(const bool force)
    const uint32_t width = m_prepared->uv.width;
    const uint32_t height = m_prepared->uv.height;
    const size_t pixelCount = static_cast<size_t>(width) * height;
-   std::shared_ptr<BaseTexture> snapshot = BaseTexture::Create(width, height, BaseTexture::BW);
+   std::shared_ptr<BaseTexture> snapshot = BaseTexture::Create(width, height, BaseTexture::RGBA);
    if (snapshot == nullptr)
       return;
    uint8_t *const pixels = static_cast<uint8_t *>(snapshot->data());
    for (size_t pixel = 0; pixel < pixelCount; pixel++)
-   {
-      const uint32_t count = m_work->counts[pixel].load(std::memory_order_relaxed);
-      if (count == 0)
-      {
-         pixels[pixel] = 255;
-         continue;
-      }
-      const double visibility = static_cast<double>(m_work->sums[pixel].load(std::memory_order_relaxed)) / (static_cast<double>(count) * kFixedScale);
-      pixels[pixel] = static_cast<uint8_t>(clamp(static_cast<int>(lround(visibility * 255.0)), 0, 255));
-   }
+      EncodeProgressBakeData(m_work, pixel, &pixels[pixel * 4]);
    m_aoSampler->UpdateTexture(snapshot, true);
 }
 
@@ -499,7 +532,7 @@ void BakeRuntime::PublishCompletedBake()
 
    const uint32_t width = m_prepared->uv.width;
    const uint32_t height = m_prepared->uv.height;
-   std::shared_ptr<BaseTexture> finalTexture = BaseTexture::Create(width, height, BaseTexture::BW);
+   std::shared_ptr<BaseTexture> finalTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
    if (finalTexture == nullptr)
    {
       m_state = State::Error;
@@ -508,7 +541,7 @@ void BakeRuntime::PublishCompletedBake()
       m_status.error = "Failed to allocate the final bake atlas texture"s;
       return;
    }
-   memcpy(finalTexture->data(), m_work->finalAO.data(), min(static_cast<size_t>(width) * height, m_work->finalAO.size()));
+   memcpy(finalTexture->data(), m_work->finalBakeData.data(), min(static_cast<size_t>(width) * height * 4, m_work->finalBakeData.size()));
    m_aoSampler->UpdateTexture(finalTexture, true);
 
    m_state = State::Complete;
@@ -529,7 +562,7 @@ void BakeRuntime::PublishCompletedBake()
       m_status.meanAO = m_work->meanAO;
       m_status.maxAO = m_work->maxAO;
    }
-   PLOGI << "Bake AO complete: " << m_work->receiverTexels.load(std::memory_order_relaxed) << " receiver texels, "
+   PLOGI << "Bake environment data complete: " << m_work->receiverTexels.load(std::memory_order_relaxed) << " receiver texels, "
          << m_work->emittedRays.load(std::memory_order_relaxed) << " rays, " << m_work->bakeSeconds << " s, mean AO " << m_work->meanAO;
 }
 
@@ -576,6 +609,31 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
    }
 }
 
+bool BakeRuntime::RenderDataPrepass(RenderDevice *renderDevice)
+{
+#if defined(ENABLE_BGFX)
+   if (renderDevice == nullptr || m_meshBuffer == nullptr || m_aoSampler == nullptr || m_state != State::Complete)
+      return false;
+
+   renderDevice->ResetRenderState();
+   renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
+   renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
+   renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESS);
+   Shader *const shader = renderDevice->m_basicShader;
+   shader->SetTechnique(ShaderTechnique::bake_data);
+   shader->SetVector(ShaderUniform::u_bakeParams, 0.f, 0.f, 0.f, 0.f);
+   shader->SetTexture(ShaderUniform::tex_bake_atlas, m_aoSampler, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   static constexpr Vertex3Ds center(0.f, 0.f, 0.f);
+   renderDevice->DrawMesh(shader, false, center, 0.f, m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_meshBuffer->m_ib->m_count);
+   shader->SetTextureNull(ShaderUniform::tex_bake_atlas);
+   return true;
+#else
+   return false;
+#endif
+}
+
 void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, const float aoScale)
 {
 #if defined(ENABLE_BGFX)
@@ -588,20 +646,8 @@ void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, con
    renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
    renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
    renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESSEQUAL);
-   ShaderTechnique technique;
-   if (mode == OverlayMode::Apply)
-   {
-      renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_TRUE);
-      renderDevice->SetRenderState(RenderState::BLENDOP, RenderState::BLENDOP_ADD);
-      renderDevice->SetRenderState(RenderState::SRCBLEND, RenderState::ZERO);
-      renderDevice->SetRenderState(RenderState::DESTBLEND, RenderState::SRC_COLOR);
-      technique = ShaderTechnique::bake_apply;
-   }
-   else
-   {
-      renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
-      technique = mode == OverlayMode::UV ? ShaderTechnique::bake_uv : ShaderTechnique::bake_ao;
-   }
+   renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   const ShaderTechnique technique = mode == OverlayMode::UV ? ShaderTechnique::bake_uv : mode == OverlayMode::BentNormal ? ShaderTechnique::bake_bent_normal : ShaderTechnique::bake_ao;
 
    Shader *const shader = renderDevice->m_basicShader;
    shader->SetTechnique(technique);

@@ -23,6 +23,7 @@ SAMPLER2D      (tex_base_normalmap, 4); // normal map
 SAMPLER2DSTEREO(tex_reflection, 5); // reflections
 SAMPLER2DSTEREO(tex_refraction, 6); // refractions
 SAMPLER2DSTEREO(tex_probe_depth, 7); // refractions depth probe
+SAMPLER2DSTEREO(tex_bake_data, 8); // screen-space baked AO/bent-normal data
 
 #ifdef STEREO
     uniform mat4 matView[2];
@@ -76,7 +77,9 @@ uniform vec4 mirrorNormal_factor;
 #define doReflections (mirrorNormal_factor.w > 0.0)
 
 uniform vec4 lightCenter_doShadow;
+uniform vec4 u_bakeParams;
 
+#define BAKE_ENVIRONMENT 1
 #include "material.sh"
 #include "ball_shadows.sh"
 
@@ -232,9 +235,9 @@ vec3 compute_refraction(const vec3 pos, const vec3 screenCoord, const vec3 N, co
       //color = vec4((N+1.0)*0.5,1.0); return; // visualize normals
 
       #ifdef STEREO
-         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal, v_eye), pixel.a);
+         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal, v_eye, gl_FragCoord.xy * w_h_height.xy), pixel.a);
       #else
-         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal), pixel.a);
+         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal, gl_FragCoord.xy * w_h_height.xy), pixel.a);
       #endif
 
       BRANCH if (color.a < 1.0) // We may not opacify if we already are opaque
