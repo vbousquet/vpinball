@@ -430,6 +430,7 @@ public:
    bgfx::ProgramHandle m_program = BGFX_INVALID_HANDLE; // Bound program for next draw submission
    bgfx::VertexLayout* m_pVertexTexelDeclaration = nullptr;
    bgfx::VertexLayout* m_pVertexNormalTexelDeclaration = nullptr;
+   bgfx::VertexLayout* m_pVertexNormalTexel2Declaration = nullptr;
    bgfx::VertexLayout* m_pVertexImGuiDeclaration = nullptr;
    bgfx::ViewId m_activeViewId = 0;
    uint16_t m_activeViewClearFlags = BGFX_CLEAR_NONE; // Accumulated clear flags of the active view (BGFX applies a single clear per view, using the last defined state)
@@ -551,6 +552,7 @@ public:
    IDirect3DVertexDeclaration9* m_currentVertexDeclaration = nullptr;
    IDirect3DVertexDeclaration9* m_pVertexTexelDeclaration = nullptr;
    IDirect3DVertexDeclaration9* m_pVertexNormalTexelDeclaration = nullptr;
+   IDirect3DVertexDeclaration9* m_pVertexNormalTexel2Declaration = nullptr; // Unused: bake-aware meshes are BGFX only
    IDirect3DVertexDeclaration9* m_pVertexImGuiDeclaration = nullptr;
 
    bool m_autogen_mipmap;

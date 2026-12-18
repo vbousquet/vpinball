@@ -278,6 +278,14 @@ public:
    int GetSelectedAOMode() const;
    void SetAOMode(int mode); // 0=Disabled, 1=Static, 2=Dynamic, 3=Baked
    BakeRuntime *GetBakeRuntime() const { return m_bakeRuntime.get(); }
+   // Bake-aware render mesh copy for a baked part submesh, once the bake is complete (nullptr otherwise).
+   // Baked parts bind it instead of their original mesh; RenderMesh detects the copies and applies baked shading.
+   std::shared_ptr<MeshBuffer> GetBakeRenderMesh(const IEditable *owner, int submeshOrdinal) const;
+   // Bake variant of a basic material technique when 'mesh' is a bake-aware render mesh copy
+   // (unchanged otherwise). Pair with BindBakeShading, called after SetTechniqueMaterial.
+   ShaderTechnique GetBakeTechnique(ShaderTechnique technique, const std::shared_ptr<MeshBuffer> &mesh) const;
+   // Binds the bake atlas, AO strength and bent-normal frame conversion for a bake-aware copy (no-op otherwise).
+   void BindBakeShading(const std::shared_ptr<MeshBuffer> &mesh) const;
 
    bool UseAnisoFiltering() const;
    void SetAnisoFiltering(bool enable);

@@ -9,7 +9,9 @@ class PinTable;
 
 // Immutable playfield-space snapshot of the static table geometry used by CPU bake workers.
 // The scene intentionally stores copied names/keys and shared immutable texture bitmaps, but no
-// live part, table, or renderer pointers.
+// live part, table, or renderer pointers. The only exceptions are the part owner pointers in
+// partOwners, which are extraction-transient keying data: they are only ever compared for
+// equality (never dereferenced) when bake-aware render meshes are published on the game thread.
 struct BakeScene
 {
    struct MaterialData
@@ -33,6 +35,7 @@ struct BakeScene
       int baseTextureIndex = -1;
       bool receiver = false;
       bool occluder = false;
+      int submeshOrdinal = 0; // per-part-type submesh identifier, shared between extraction and render binding
       uint32_t firstVertex = 0;
       uint32_t vertexCount = 0;
       uint32_t firstIndex = 0;
@@ -54,6 +57,17 @@ struct BakeScene
    };
 
    vector<Vertex3D_NoTex2> vertices;
+   // Render-space twin of 'vertices' (same count/order): positions/normals/uv0 exactly as the
+   // part's own render mesh produces them, before object-to-playfield space transforms. Bake-aware
+   // render mesh copies are built from these so swapping them in is visually invariant.
+   vector<Vertex3D_NoTex2> renderVertices;
+   // Extraction-transient logical part owners, indexed by stableKey (index 0 is unused).
+   vector<const IEditable *> partOwners;
+   // Inverse of each part's reference-space to playfield-space transform, indexed by stableKey.
+   // Used to convert playfield-space baked bent normals back to the part's shading frame. Since
+   // scene layout transforms are rigid with uniform scale, direction vectors can be transformed
+   // with this matrix and renormalized (the uniform inverse scale does not affect directions).
+   vector<Matrix3D> partInvSpaceTransforms;
    vector<uint32_t> indices;
    vector<uint32_t> triPartIndex; // per triangle, index into parts
    vector<PartSpan> parts;

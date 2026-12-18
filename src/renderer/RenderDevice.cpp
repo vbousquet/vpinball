@@ -2390,6 +2390,13 @@ RenderDevice::RenderDevice(
       .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
       .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
       .end();
+   m_pVertexNormalTexel2Declaration = new bgfx::VertexLayout;
+   m_pVertexNormalTexel2Declaration->begin()
+      .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
+      .add(bgfx::Attrib::TexCoord1, 2, bgfx::AttribType::Float)
+      .end();
    // Matches ImDrawVert (and VertexUI): 2D position, texcoords, packed RGBA color normalized to [0,1]
    m_pVertexImGuiDeclaration = new bgfx::VertexLayout;
    m_pVertexImGuiDeclaration->begin()
@@ -2573,6 +2580,7 @@ RenderDevice::~RenderDevice()
 #if defined(ENABLE_BGFX)
    delete m_pVertexTexelDeclaration;
    delete m_pVertexNormalTexelDeclaration;
+   delete m_pVertexNormalTexel2Declaration;
    delete m_pVertexImGuiDeclaration;
 
    for (bgfx::ProgramHandle& program : m_mipmapPrograms)

@@ -119,15 +119,18 @@ public:
       return out;
    }
 
-   int AppendTriangles(const IEditable *part, const uint32_t stableKey, const vector<Vertex3D_NoTex2> &verts, const vector<uint32_t> &wideIndices)
+   int AppendTriangles(const IEditable *part, const uint32_t stableKey, const vector<Vertex3D_NoTex2> &verts, const vector<uint32_t> &wideIndices,
+      const vector<Vertex3D_NoTex2> &renderVerts, const int submeshOrdinal)
    {
       if (verts.empty() || wideIndices.size() < 3)
          return -1;
+      assert(renderVerts.size() == verts.size());
 
       BakeScene::PartSpan span;
       span.name = part->GetName();
       span.type = part->GetItemType();
       span.stableKey = stableKey;
+      span.submeshOrdinal = submeshOrdinal;
       span.firstIndex = (uint32_t)m_scene.indices.size();
       span.firstVertex = (uint32_t)m_scene.vertices.size();
       span.vertexCount = (uint32_t)verts.size();
@@ -165,6 +168,7 @@ public:
          return -1;
 
       m_scene.vertices.insert(m_scene.vertices.end(), verts.begin(), verts.end());
+      m_scene.renderVertices.insert(m_scene.renderVertices.end(), renderVerts.begin(), renderVerts.end());
       m_scene.indices.insert(m_scene.indices.end(), appended.begin(), appended.end());
       span.indexCount = (uint32_t)appended.size();
 
@@ -175,12 +179,13 @@ public:
       return (int)spanIndex;
    }
 
-   int AppendTriangles(const IEditable *part, const uint32_t stableKey, const vector<Vertex3D_NoTex2> &verts, const vector<WORD> &narrowIndices)
+   int AppendTriangles(const IEditable *part, const uint32_t stableKey, const vector<Vertex3D_NoTex2> &verts, const vector<WORD> &narrowIndices,
+      const vector<Vertex3D_NoTex2> &renderVerts, const int submeshOrdinal)
    {
       vector<uint32_t> wide(narrowIndices.size());
       for (size_t i = 0; i < narrowIndices.size(); i++)
          wide[i] = narrowIndices[i];
-      return AppendTriangles(part, stableKey, verts, wide);
+      return AppendTriangles(part, stableKey, verts, wide, renderVerts, submeshOrdinal);
    }
 
    BakeScene &m_scene;
@@ -233,7 +238,10 @@ void ExtractPrimitive(Extractor &ex, Primitive *prim, const uint32_t key)
    vector<Vertex3D_NoTex2> verts;
    vector<uint32_t> indices;
    prim->ExtractRenderMesh(verts, indices); // already transformed to playfield space
-   const int spanIndex = ex.AppendTriangles(prim, key, verts, indices);
+   // Render-space twins are the raw local mesh vertices the render vertex buffer is built from
+   // (same count/order as the extraction output), drawn through the primitive's object matrix.
+   const vector<Vertex3D_NoTex2> renderVerts = prim->m_mesh.m_vertices;
+   const int spanIndex = ex.AppendTriangles(prim, key, verts, indices, renderVerts, 0);
    if (spanIndex < 0)
       return;
    BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -259,8 +267,9 @@ void ExtractRubber(Extractor &ex, Rubber *rubber, const Matrix3D &spaceTransform
    vector<Vertex3D_NoTex2> verts;
    vector<WORD> indices;
    rubber->ExtractRenderMesh(verts, indices);
+   const vector<Vertex3D_NoTex2> renderVerts = verts;
    TransformVertices(verts, spaceTransform);
-   const int spanIndex = ex.AppendTriangles(rubber, key, verts, indices);
+   const int spanIndex = ex.AppendTriangles(rubber, key, verts, indices, renderVerts, 0);
    if (spanIndex < 0)
       return;
    BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -271,19 +280,22 @@ void ExtractRubber(Extractor &ex, Rubber *rubber, const Matrix3D &spaceTransform
 
 void ExtractRamp(Extractor &ex, Ramp *ramp, const Matrix3D &spaceTransform, const uint32_t key)
 {
-   vector<Vertex3D_NoTex2> verts;
-   vector<WORD> indices;
-   ramp->ExtractRenderMesh(verts, indices);
-   TransformVertices(verts, spaceTransform);
-   const int spanIndex = ex.AppendTriangles(ramp, key, verts, indices);
-   if (spanIndex < 0)
-      return;
-   BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
-   span.materialIndex = ex.MaterialIndex(ramp->m_ptable->GetMaterial(ramp->m_d.m_szMaterial));
-   span.baseTextureIndex = ex.TextureIndex(ramp->m_ptable->GetImage(ramp->m_d.m_szImage));
-   // Ramps do not animate. Transparent ramps are dynamically rendered for sorting/blending but
-   // remain useful AO occluders; they are not screen-space receivers in v1.
-   ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+   vector<Ramp::ExtractedSection> sections;
+   ramp->ExtractRenderMesh(sections);
+   for (Ramp::ExtractedSection &section : sections)
+   {
+      const vector<Vertex3D_NoTex2> renderVerts = section.verts;
+      TransformVertices(section.verts, spaceTransform);
+      const int spanIndex = ex.AppendTriangles(ramp, key, section.verts, section.indices, renderVerts, section.ordinal);
+      if (spanIndex < 0)
+         continue;
+      BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
+      span.materialIndex = ex.MaterialIndex(ramp->m_ptable->GetMaterial(ramp->m_d.m_szMaterial));
+      span.baseTextureIndex = ex.TextureIndex(ramp->m_ptable->GetImage(ramp->m_d.m_szImage));
+      // Ramps do not animate. Transparent ramps are dynamically rendered for sorting/blending but
+      // remain useful AO occluders; they are not screen-space receivers in v1.
+      ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+   }
 }
 
 void ExtractSurface(Extractor &ex, Surface *surface, const Matrix3D &spaceTransform, const uint32_t key)
@@ -298,8 +310,9 @@ void ExtractSurface(Extractor &ex, Surface *surface, const Matrix3D &spaceTransf
    {
       const size_t topVertexCount = topBuf.size() / 3;
       vector<Vertex3D_NoTex2> verts(topBuf.begin(), topBuf.begin() + topVertexCount);
+      const vector<Vertex3D_NoTex2> renderVerts = verts;
       TransformVertices(verts, spaceTransform);
-      const int spanIndex = ex.AppendTriangles(surface, key, verts, topBottomIndices);
+      const int spanIndex = ex.AppendTriangles(surface, key, verts, topBottomIndices, renderVerts, 0);
       if (spanIndex >= 0)
       {
          BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -311,8 +324,9 @@ void ExtractSurface(Extractor &ex, Surface *surface, const Matrix3D &spaceTransf
    if (surface->m_d.m_sideVisible && !sideBuf.empty())
    {
       vector<Vertex3D_NoTex2> verts = sideBuf;
+      const vector<Vertex3D_NoTex2> renderVerts = verts;
       TransformVertices(verts, spaceTransform);
-      const int spanIndex = ex.AppendTriangles(surface, key, verts, sideIndices);
+      const int spanIndex = ex.AppendTriangles(surface, key, verts, sideIndices, renderVerts, 1);
       if (spanIndex >= 0)
       {
          BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -332,8 +346,9 @@ void ExtractBumper(Extractor &ex, Bumper *bumper, const Matrix3D &spaceTransform
       if ((sub.part != 0 && sub.part != 3) || sub.verts.empty()) // moving ring/skirt/socket are excluded; keep base and cap
          continue;
       vector<Vertex3D_NoTex2> verts = sub.verts;
+      const vector<Vertex3D_NoTex2> renderVerts = verts;
       TransformVertices(verts, spaceTransform);
-      const int spanIndex = ex.AppendTriangles(bumper, key, verts, sub.indices);
+      const int spanIndex = ex.AppendTriangles(bumper, key, verts, sub.indices, renderVerts, sub.part == 0 ? 0 : 1);
       if (spanIndex < 0)
          continue;
       BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -348,8 +363,9 @@ void ExtractGate(Extractor &ex, Gate *gate, const Matrix3D &spaceTransform, cons
    vector<Vertex3D_NoTex2> verts;
    vector<uint32_t> indices;
    gate->ExtractStaticBracketMesh(verts, indices);
+   const vector<Vertex3D_NoTex2> renderVerts = verts;
    TransformVertices(verts, spaceTransform);
-   const int spanIndex = ex.AppendTriangles(gate, key, verts, indices);
+   const int spanIndex = ex.AppendTriangles(gate, key, verts, indices, renderVerts, 0);
    if (spanIndex < 0)
       return;
    BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -362,8 +378,9 @@ void ExtractSpinner(Extractor &ex, Spinner *spinner, const Matrix3D &spaceTransf
    vector<Vertex3D_NoTex2> verts;
    vector<uint32_t> indices;
    spinner->ExtractStaticBracketMesh(verts, indices);
+   const vector<Vertex3D_NoTex2> renderVerts = verts;
    TransformVertices(verts, spaceTransform);
-   const int spanIndex = ex.AppendTriangles(spinner, key, verts, indices);
+   const int spanIndex = ex.AppendTriangles(spinner, key, verts, indices, renderVerts, 0);
    if (spanIndex < 0)
       return;
    BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
@@ -394,9 +411,10 @@ void ExtractLight(Extractor &ex, Light *light, const Matrix3D &spaceTransform, c
    {
       vector<Vertex3D_NoTex2> verts;
       CopyMeshArray(bulbSocket, verts, light->m_d.m_meshRadius, light->m_d.m_vCenter, bulbZ);
+      const vector<Vertex3D_NoTex2> renderVerts = verts;
       TransformVertices(verts, spaceTransform);
       vector<WORD> indices(bulbSocketIndices, bulbSocketIndices + bulbSocketNumFaces);
-      const int spanIndex = ex.AppendTriangles(light, key, verts, indices);
+      const int spanIndex = ex.AppendTriangles(light, key, verts, indices, renderVerts, 0);
       if (spanIndex >= 0)
       {
          ex.m_scene.parts[spanIndex].materialIndex = ex.AddMaterial(1.f, false);
@@ -408,9 +426,10 @@ void ExtractLight(Extractor &ex, Light *light, const Matrix3D &spaceTransform, c
    {
       vector<Vertex3D_NoTex2> verts;
       CopyMeshArray(bulbLight, verts, light->m_d.m_meshRadius, light->m_d.m_vCenter, bulbZ);
+      const vector<Vertex3D_NoTex2> renderVerts = verts;
       TransformVertices(verts, spaceTransform);
       vector<WORD> indices(bulbLightIndices, bulbLightIndices + bulbLightNumFaces);
-      const int spanIndex = ex.AppendTriangles(light, key, verts, indices);
+      const int spanIndex = ex.AppendTriangles(light, key, verts, indices, renderVerts, 1);
       if (spanIndex >= 0)
       {
          ex.m_scene.parts[spanIndex].materialIndex = ex.AddMaterial(0.2f, true);
@@ -458,7 +477,14 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       }
 
       const uint32_t key = nextStableKey++;
+      if (scene->partOwners.size() <= key)
+      {
+         scene->partOwners.resize(key + 1, nullptr);
+         scene->partInvSpaceTransforms.resize(key + 1);
+      }
+      scene->partOwners[key] = part;
       const Matrix3D spaceTransform = table->GetSceneLayout().GetSpaceToPlayfieldTransform(part->GetReferenceSpace()).m_transform;
+      scene->partInvSpaceTransforms[key] = Matrix3D::MatrixInverse(spaceTransform);
       const size_t partsBefore = scene->parts.size();
       switch (type)
       {

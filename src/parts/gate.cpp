@@ -457,6 +457,14 @@ void Gate::Render(const unsigned int renderMask)
    RenderMeshDesc bracket;
    bracket.mesh = m_bracketMeshBuffer;
    bracket.indexCount = gateBracketNumIndices;
+   if (!(renderMask & (Renderer::UI_EDGES | Renderer::UI_FILL)))
+   {
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+      {
+         bracket.mesh = std::move(bakeMesh);
+         bracket.indexCount = 0;
+      }
+   }
    bracket.sortCenter = pos;
    bracket.uiEdgeMesh = &m_bracketEdgeMeshBuffer;
    bracket.edgeMode = UIEdgeMode::Outline;

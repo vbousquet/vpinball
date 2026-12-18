@@ -34,6 +34,14 @@ double SecondsSince(const Clock::time_point &start)
 
 struct BakeRuntime::PreparedData
 {
+   struct SpanCopy
+   {
+      uint32_t stableKey = 0;
+      int ordinal = 0;
+      vector<Vertex3D_Tex2> verts;
+      vector<uint32_t> indices;
+   };
+
    std::shared_ptr<const BakeScene> scene;
    std::unique_ptr<BakeBvh> bvh;
    BakeUvLayout uv;
@@ -41,6 +49,7 @@ struct BakeRuntime::PreparedData
    vector<Vertex3D_NoTex2> gpuVertices;
    vector<uint32_t> gpuIndices;
    vector<uint8_t> uvRgb;
+   vector<SpanCopy> spanCopies;
    double extractionSeconds = 0.0;
    double prepareSeconds = 0.0;
    bool success = false;
@@ -169,6 +178,46 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    for (const BakeUvVertex &v : prepared->uv.vertices)
       prepared->gpuVertices.push_back({ v.x, v.y, v.z, v.nx, v.ny, v.nz, v.u * invWidth, v.v * invHeight });
    prepared->gpuIndices = prepared->uv.indices;
+
+   // Bake-aware render mesh copies: for each receiver span, compact the xatlas output vertices of
+   // its triangles and rebuild them in render space (positions/normals/uv0 identical to the part's
+   // own render mesh, captured untransformed at extraction time) with the bake UV as second UV set.
+   const BakeScene &scene = *prepared->scene;
+   if (scene.renderVertices.size() == scene.vertices.size())
+   {
+      std::unordered_map<uint32_t, vector<uint32_t>> spanTriangles;
+      const size_t triangleCount = prepared->uv.indices.size() / 3;
+      for (size_t tri = 0; tri < triangleCount; tri++)
+         spanTriangles[prepared->uv.triScenePartIndex[tri]].push_back(static_cast<uint32_t>(tri));
+      for (size_t spanIndex = 0; spanIndex < scene.parts.size(); spanIndex++)
+      {
+         const auto triIt = spanTriangles.find(static_cast<uint32_t>(spanIndex));
+         if (triIt == spanTriangles.end())
+            continue;
+         const BakeScene::PartSpan &span = scene.parts[spanIndex];
+         BakeRuntime::PreparedData::SpanCopy copy;
+         copy.stableKey = span.stableKey;
+         copy.ordinal = span.submeshOrdinal;
+         std::unordered_map<uint32_t, uint32_t> remap;
+         for (const uint32_t tri : triIt->second)
+         {
+            for (int c = 0; c < 3; c++)
+            {
+               const uint32_t globalVertex = prepared->uv.indices[static_cast<size_t>(tri) * 3 + c];
+               const auto [remapIt, inserted] = remap.try_emplace(globalVertex, static_cast<uint32_t>(copy.verts.size()));
+               if (inserted)
+               {
+                  const BakeUvVertex &bv = prepared->uv.vertices[globalVertex];
+                  const Vertex3D_NoTex2 &rv = scene.renderVertices[bv.sourceVertex];
+                  copy.verts.push_back({ rv.x, rv.y, rv.z, rv.nx, rv.ny, rv.nz, rv.tu, rv.tv, bv.u * invWidth, bv.v * invHeight });
+               }
+               copy.indices.push_back(remapIt->second);
+            }
+         }
+         prepared->spanCopies.push_back(std::move(copy));
+      }
+   }
+
    prepared->bvh = std::make_unique<BakeBvh>(prepared->scene->vertices, prepared->scene->indices);
    prepared->success = true;
    prepared->prepareSeconds = SecondsSince(prepareStart);
@@ -318,6 +367,10 @@ void BakeRuntime::Invalidate()
    m_meshBuffer = nullptr;
    m_aoSampler = nullptr;
    m_uvSampler = nullptr;
+   m_pendingRenderMeshes.clear();
+   m_renderMeshes.clear();
+   m_renderMeshLookup.clear();
+   m_renderMeshByBuffer.clear();
    m_finalPublished = false;
    m_state = State::Debounce;
    m_stateStart = Clock::now();
@@ -447,6 +500,23 @@ void BakeRuntime::PublishPreparedData()
    uvTexture->SetIsOpaque(true);
    m_uvSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.UV"s, uvTexture, true);
 
+   m_pendingRenderMeshes.clear();
+   const BakeScene &scene = *m_prepared->scene;
+   for (const PreparedData::SpanCopy &copy : m_prepared->spanCopies)
+   {
+      if (copy.stableKey >= scene.partOwners.size() || scene.partOwners[copy.stableKey] == nullptr)
+         continue;
+      std::shared_ptr<VertexBuffer> copyVB = std::make_shared<VertexBuffer>(m_renderDevice, static_cast<unsigned int>(copy.verts.size()),
+         reinterpret_cast<const float *>(copy.verts.data()), false, VertexFormat::VF_POS_NORMAL_TEX2);
+      std::shared_ptr<IndexBuffer> copyIB = std::make_shared<IndexBuffer>(m_renderDevice, copy.indices);
+      BakeRenderMeshEntry entry;
+      entry.owner = scene.partOwners[copy.stableKey];
+      entry.submeshOrdinal = copy.ordinal;
+      entry.mesh = std::make_shared<MeshBuffer>("BakeAO.PartCopy"s, copyVB, copyIB, true);
+      entry.invSpaceTransform = copy.stableKey < scene.partInvSpaceTransforms.size() ? scene.partInvSpaceTransforms[copy.stableKey] : Matrix3D::MatrixIdentity();
+      m_pendingRenderMeshes.push_back(std::move(entry));
+   }
+
    PLOGI << "Bake preparation: " << width << 'x' << height << " atlas, utilization " << m_prepared->uv.utilization << ", "
          << m_prepared->uv.vertices.size() << " GPU vertices in " << m_prepared->prepareSeconds * 1000.0 << " ms";
    StartBake();
@@ -544,6 +614,18 @@ void BakeRuntime::PublishCompletedBake()
    memcpy(finalTexture->data(), m_work->finalBakeData.data(), min(static_cast<size_t>(width) * height * 4, m_work->finalBakeData.size()));
    m_aoSampler->UpdateTexture(finalTexture, true);
 
+   m_renderMeshes = std::move(m_pendingRenderMeshes);
+   m_pendingRenderMeshes.clear();
+   m_renderMeshLookup.clear();
+   m_renderMeshByBuffer.clear();
+   for (size_t i = 0; i < m_renderMeshes.size(); i++)
+   {
+      const BakeRenderMeshEntry &entry = m_renderMeshes[i];
+      const uint64_t lookupKey = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.owner)) << 4) | static_cast<uint64_t>(entry.submeshOrdinal & 0xF);
+      m_renderMeshLookup[lookupKey] = i;
+      m_renderMeshByBuffer[entry.mesh.get()] = i;
+   }
+
    m_state = State::Complete;
    m_stateStart = Clock::now();
    {
@@ -609,31 +691,6 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
    }
 }
 
-bool BakeRuntime::RenderDataPrepass(RenderDevice *renderDevice)
-{
-#if defined(ENABLE_BGFX)
-   if (renderDevice == nullptr || m_meshBuffer == nullptr || m_aoSampler == nullptr || m_state != State::Complete)
-      return false;
-
-   renderDevice->ResetRenderState();
-   renderDevice->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
-   renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
-   renderDevice->SetRenderState(RenderState::ZENABLE, RenderState::RS_TRUE);
-   renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
-   renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESS);
-   Shader *const shader = renderDevice->m_basicShader;
-   shader->SetTechnique(ShaderTechnique::bake_data);
-   shader->SetVector(ShaderUniform::u_bakeParams, 0.f, 0.f, 0.f, 0.f);
-   shader->SetTexture(ShaderUniform::tex_bake_atlas, m_aoSampler, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
-   static constexpr Vertex3Ds center(0.f, 0.f, 0.f);
-   renderDevice->DrawMesh(shader, false, center, 0.f, m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_meshBuffer->m_ib->m_count);
-   shader->SetTextureNull(ShaderUniform::tex_bake_atlas);
-   return true;
-#else
-   return false;
-#endif
-}
-
 void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, const float aoScale)
 {
 #if defined(ENABLE_BGFX)
@@ -664,4 +721,19 @@ BakeRuntime::Status BakeRuntime::GetStatus() const
 {
    const std::lock_guard lock(m_statusMutex);
    return m_status;
+}
+
+std::shared_ptr<MeshBuffer> BakeRuntime::GetBakeRenderMesh(const IEditable *owner, const int submeshOrdinal) const
+{
+   if (m_state != State::Complete)
+      return nullptr;
+   const uint64_t lookupKey = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(owner)) << 4) | static_cast<uint64_t>(submeshOrdinal & 0xF);
+   const auto it = m_renderMeshLookup.find(lookupKey);
+   return it != m_renderMeshLookup.end() ? m_renderMeshes[it->second].mesh : nullptr;
+}
+
+const Matrix3D *BakeRuntime::GetBakeNormalMatrix(const MeshBuffer *mesh) const
+{
+   const auto it = m_renderMeshByBuffer.find(mesh);
+   return it != m_renderMeshByBuffer.end() ? &m_renderMeshes[it->second].invSpaceTransform : nullptr;
 }

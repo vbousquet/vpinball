@@ -376,8 +376,6 @@ RenderTarget* RenderProbe::RenderReflectionProbe(const unsigned int renderMask)
    m_renderer->m_renderDevice->ResetRenderState();
    m_renderer->m_renderDevice->CopyRenderAndShaderStates(true, *m_rdState);
    // The screen-space bake data matches the main camera, not this reflected probe camera.
-   m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::u_bakeParams, 0.f, 0.00004f, 1.f, 0.f);
-   m_renderer->m_renderDevice->m_basicShader->SetTextureNull(ShaderUniform::tex_bake_data);
 
    const unsigned int prevRenderMask = m_renderer->m_render_mask;
    m_renderer->m_render_mask = prevRenderMask | Renderer::REFLECTION_PASS;

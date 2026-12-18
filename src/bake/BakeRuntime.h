@@ -66,12 +66,19 @@ public:
    void Reset(); // Table/session changed: cancel and release all bake data
    void Update(PinTable *table, bool requested);
    void Render(RenderDevice *renderDevice, OverlayMode mode, float aoScale);
-   bool RenderDataPrepass(RenderDevice *renderDevice);
 
    Status GetStatus() const;
    bool HasMesh() const { return m_meshBuffer != nullptr; }
    std::shared_ptr<Sampler> GetAOSampler() const { return m_aoSampler; }
    std::shared_ptr<Sampler> GetUvSampler() const { return m_uvSampler; }
+
+   // Bake-aware render mesh copies. Once the bake is complete, baked parts bind these instead of
+   // their original render mesh: same geometry in the same render space, but with xatlas seam
+   // duplication applied and the bake atlas UV in a second UV channel.
+   std::shared_ptr<MeshBuffer> GetBakeRenderMesh(const IEditable *owner, int submeshOrdinal) const;
+   // Playfield-to-shading-frame conversion matrix of a bake-aware render mesh copy (nullptr if
+   // the mesh is not a bake copy). Direction vectors transformed with it must be renormalized.
+   const Matrix3D *GetBakeNormalMatrix(const MeshBuffer *mesh) const;
 
    // Opaque implementation data shared with the runtime's internal worker helpers.
    struct PreparedData;
@@ -95,6 +102,20 @@ private:
    std::shared_ptr<MeshBuffer> m_meshBuffer;
    std::shared_ptr<Sampler> m_aoSampler;
    std::shared_ptr<Sampler> m_uvSampler;
+
+   struct BakeRenderMeshEntry
+   {
+      const IEditable *owner = nullptr;
+      int submeshOrdinal = 0;
+      std::shared_ptr<MeshBuffer> mesh;
+      Matrix3D invSpaceTransform;
+   };
+   // Copies built when prepared data is published, activated only when the bake completes.
+   vector<BakeRenderMeshEntry> m_pendingRenderMeshes;
+   vector<BakeRenderMeshEntry> m_renderMeshes;
+   // (owner pointer, ordinal) packed as (pointer << 4) | ordinal, ordinals being small per-part ids
+   std::unordered_map<uint64_t, size_t> m_renderMeshLookup;
+   std::unordered_map<const MeshBuffer *, size_t> m_renderMeshByBuffer;
 
    std::chrono::steady_clock::time_point m_stateStart = std::chrono::steady_clock::now();
    std::chrono::steady_clock::time_point m_bakeStart;

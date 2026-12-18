@@ -826,6 +826,14 @@ void Ramp::Render(const unsigned int renderMask)
       RenderMeshDesc body;
       body.mesh = m_meshBuffer;
       body.indexCount = m_numIndices;
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            body.mesh = std::move(bakeMesh);
+            body.indexCount = 0;
+         }
+      }
       body.sortCenter = m_boundingSphereCenter;
       body.depthBias = m_d.m_depthBias;
       body.uiEdgeMesh = &m_meshEdgeBuffer;
@@ -885,6 +893,29 @@ void Ramp::Render(const unsigned int renderMask)
 
       RenderMeshDesc leftWall = rightWall;
       leftWall.startIndex = floorIndexCount * 2;
+
+      // Bake-aware copies are standalone meshes (no shared-index slicing): reset the ranges when substituted
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            floor.mesh = std::move(bakeMesh);
+            floor.startIndex = 0;
+            floor.indexCount = 0;
+         }
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 1))
+         {
+            rightWall.mesh = std::move(bakeMesh);
+            rightWall.startIndex = 0;
+            rightWall.indexCount = 0;
+         }
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 2))
+         {
+            leftWall.mesh = std::move(bakeMesh);
+            leftWall.startIndex = 0;
+            leftWall.indexCount = 0;
+         }
+      }
 
       VisualMaterial material;
       VisualMaterial wallsMaterial;
@@ -2222,10 +2253,9 @@ void Ramp::GenerateRampMesh(Vertex3D_NoTex2 **meshBuf)
    delete[] rgratio;
 }
 
-void Ramp::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indices)
+void Ramp::ExtractRenderMesh(vector<ExtractedSection> &sections)
 {
-   verts.clear();
-   indices.clear();
+   sections.clear();
 
    // Mesh generation uses temporary mutable render state. In particular, PrepareHabitrail
    // multiplies the vertex/index counts when assembling duplicated wires, while extraction needs
@@ -2274,6 +2304,10 @@ void Ramp::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indic
          copies = 4;
       else
          copies = 3; // RampType3WireLeft/Right
+      ExtractedSection wireSection;
+      wireSection.ordinal = 0;
+      vector<Vertex3D_NoTex2> &verts = wireSection.verts;
+      vector<WORD> &indices = wireSection.indices;
       verts.resize(m_numVertices * copies);
       for (int c = 0; c < copies; c++)
       {
@@ -2303,6 +2337,8 @@ void Ramp::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indic
       }
       delete[] wire1;
       delete[] wire2;
+      if (!wireSection.indices.empty())
+         sections.push_back(std::move(wireSection));
       restoreState();
       return;
    }
@@ -2318,15 +2354,24 @@ void Ramp::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indic
    const unsigned int floorIndexCount = (m_rampVertex - 1) * 6;
    const bool hasWalls = m_d.m_leftwallheightvisible != 0.f || m_d.m_rightwallheightvisible != 0.f;
    // Buffer layout: floor vertices, then right wall, then left wall; index sections reference
-   // them in the same order, sliced per visibility as the renderer does.
-   const size_t vertCount = (size_t)m_numVertices * (hasWalls ? 3 : 1);
-   verts.assign(buf, buf + vertCount);
+   // them in the same order, sliced per visibility as the renderer does. Each draw-time section
+   // becomes one extraction span with indices rebased to its own vertex range.
+   const size_t sectionVerts = (size_t)m_numVertices;
+   for (int section = 0; section < (hasWalls ? 3 : 1); section++)
+   {
+      if (section == 1 && m_d.m_rightwallheightvisible == 0.f)
+         continue;
+      if (section == 2 && m_d.m_leftwallheightvisible == 0.f)
+         continue;
+      ExtractedSection out;
+      out.ordinal = section;
+      out.verts.assign(buf + section * sectionVerts, buf + (section + 1) * sectionVerts);
+      const WORD rebase = (WORD)(section * sectionVerts);
+      for (unsigned int i = 0; i < floorIndexCount; i++)
+         out.indices.push_back(m_meshIndices[section * floorIndexCount + i] - rebase);
+      sections.push_back(std::move(out));
+   }
    delete[] buf;
-   indices.insert(indices.end(), m_meshIndices.begin(), m_meshIndices.begin() + floorIndexCount);
-   if (m_d.m_rightwallheightvisible != 0.f)
-      indices.insert(indices.end(), m_meshIndices.begin() + floorIndexCount, m_meshIndices.begin() + floorIndexCount * 2);
-   if (m_d.m_leftwallheightvisible != 0.f)
-      indices.insert(indices.end(), m_meshIndices.begin() + floorIndexCount * 2, m_meshIndices.begin() + floorIndexCount * 3);
    restoreState();
 }
 

@@ -609,6 +609,14 @@ void Rubber::Render(const unsigned int renderMask)
    RenderMeshDesc body;
    body.mesh = m_meshBuffer;
    body.indexCount = m_numIndices;
+   if (!isUIPass)
+   {
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+      {
+         body.mesh = std::move(bakeMesh);
+         body.indexCount = 0;
+      }
+   }
    body.sortCenter = m_boundingSphereCenter;
    body.uiEdgeMesh = &m_meshEdgeBuffer;
    body.edgeMode = UIEdgeMode::Quads;

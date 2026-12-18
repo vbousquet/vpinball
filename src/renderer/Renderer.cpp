@@ -1497,6 +1497,45 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
    m_render_mask = prevRenderMask;
 }
 
+std::shared_ptr<MeshBuffer> Renderer::GetBakeRenderMesh(const IEditable *owner, const int submeshOrdinal) const
+{
+   return m_bakeRuntime != nullptr ? m_bakeRuntime->GetBakeRenderMesh(owner, submeshOrdinal) : nullptr;
+}
+
+ShaderTechnique Renderer::GetBakeTechnique(ShaderTechnique technique, const std::shared_ptr<MeshBuffer> &mesh) const
+{
+#if defined(ENABLE_BGFX)
+   if (GetAOMode() != static_cast<int>(AOMode::Baked))
+      return technique;
+   if (m_bakeRuntime != nullptr && mesh != nullptr && mesh->m_vb != nullptr && mesh->m_vb->GetVertexFormat() == VertexFormat::VF_POS_NORMAL_TEX2
+      && m_bakeRuntime->GetBakeNormalMatrix(mesh.get()) != nullptr && m_bakeRuntime->GetAOSampler() != nullptr)
+   {
+      if (technique == ShaderTechnique::basic_with_texture)
+         return ShaderTechnique::basic_with_texture_bake;
+      if (technique == ShaderTechnique::basic_without_texture)
+         return ShaderTechnique::basic_without_texture_bake;
+   }
+#endif
+   return technique;
+}
+
+void Renderer::BindBakeShading(const std::shared_ptr<MeshBuffer> &mesh) const
+{
+#if defined(ENABLE_BGFX)
+   if (GetAOMode() != static_cast<int>(AOMode::Baked))
+      return;
+   if (m_bakeRuntime == nullptr || mesh == nullptr || mesh->m_vb == nullptr || mesh->m_vb->GetVertexFormat() != VertexFormat::VF_POS_NORMAL_TEX2)
+      return;
+   const Matrix3D *const normalMatrix = m_bakeRuntime->GetBakeNormalMatrix(mesh.get());
+   if (normalMatrix == nullptr || m_bakeRuntime->GetAOSampler() == nullptr)
+      return;
+   Shader *const shader = m_renderDevice->m_basicShader;
+   shader->SetTexture(ShaderUniform::tex_bake_atlas, m_bakeRuntime->GetAOSampler());
+   shader->SetVector(ShaderUniform::u_bakeParams, clamp(m_table->m_AOScale, 0.f, 1.f), 0.f, 0.f, 1.f);
+   shader->SetMatrix(ShaderUniform::u_bakeNormalMatrix, normalMatrix);
+#endif
+}
+
 void Renderer::RenderMesh(const unsigned int renderMask, RenderMeshDesc& draw, const VisualMaterial& mat)
 {
    assert(draw.mesh != nullptr);
@@ -1544,9 +1583,13 @@ void Renderer::RenderMesh(const unsigned int renderMask, RenderMeshDesc& draw, c
       {
          Shader* const shader = m_renderDevice->m_basicShader;
          const bool alphaTest = mat.image != nullptr && mat.image->m_alphaTestValue >= 0.f && !mat.image->IsOpaque();
-         shader->SetTechniqueMaterial(
-            mat.technique != VisualMaterial::AUTO_TECHNIQUE ? mat.technique : (mat.image ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture), *mat.material,
+         // Bake-aware render mesh copies carry the bake atlas UVs in a second UV channel: shade them
+         // with the bake variant of the material technique, sampling the bake atlas directly.
+         const ShaderTechnique technique = GetBakeTechnique(
+            mat.technique != VisualMaterial::AUTO_TECHNIQUE ? mat.technique : (mat.image ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture), draw.mesh);
+         shader->SetTechniqueMaterial(technique, *mat.material,
             alphaTest, mat.normalMap != nullptr, mat.doReflection, mat.doRefraction);
+         BindBakeShading(draw.mesh);
          if (mat.image != nullptr)
          {
             shader->SetTexture(ShaderUniform::tex_base_color, mat.image, false, mat.filter, mat.clampU, mat.clampV);

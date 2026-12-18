@@ -163,15 +163,15 @@ vec3 DoEnvmap2ndLayer(const vec3 color1stLayer, const vec3 pos, const vec3 N, co
 //   Glossy is performed with an approximation of the BRDF and the roughness parameter (envmap mip levels prefiltered with the glossy lobe).
 //   Specular just does a plain lookup in the envmap.
 // - Backside (normal pointing away) is lighted as well as front facing (needed since quite a lot of tables feature wrong normals, or for transparents with 2 pass rendering)
-#ifdef BAKE_ENVIRONMENT
-   #define LIGHTLOOP_SCREENUV_PARAM , const vec2 screenUv
+#ifdef BAKE_UV
+   #define LIGHTLOOP_BAKEUV_PARAM , const vec2 bakeUv
 #else
-   #define LIGHTLOOP_SCREENUV_PARAM
+   #define LIGHTLOOP_BAKEUV_PARAM
 #endif
 #ifdef STEREO
-vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal, const float v_eye LIGHTLOOP_SCREENUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
+vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal, const float v_eye LIGHTLOOP_BAKEUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
 #else
-vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal LIGHTLOOP_SCREENUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
+vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal LIGHTLOOP_BAKEUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
 #endif
 {
    vec3 color = vec3_splat(0.0);
@@ -218,15 +218,15 @@ vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, 
    const vec3 Nw = /*normalize*/(( mul(vec4(N,0.0), mView) ).xyz);
    vec3 envLookupN = Nw;
    float envVisibility = 1.0;
-#ifdef BAKE_ENVIRONMENT
+#ifdef BAKE_UV
+   // Baked environment occlusion/bent normal, sampled directly in the bake atlas through the
+   // receiver's own bake UVs (texel data is valid by construction for bake-aware meshes).
    BRANCH if (u_bakeParams.w != 0.0)
    {
-      const vec4 bakeData = texStereoNoLod(tex_bake_data, screenUv);
-      if ((bakeData.w > 0.0) && (abs(length(pos) - bakeData.w) <= max(1.0, bakeData.w * u_bakeParams.z)))
-      {
-         envVisibility = saturate(1.0 - max(u_bakeParams.x, 0.0) * (1.0 - bakeData.z));
-         envLookupN = octDecode(bakeData.xy);
-      }
+      const vec4 bakeData = texNoLod(tex_bake_atlas, bakeUv);
+      envVisibility = saturate(1.0 - max(u_bakeParams.x, 0.0) * (1.0 - bakeData.a));
+      const vec3 bentPlayfield = normalize(bakeData.rgb * 2.0 - vec3_splat(1.0));
+      envLookupN = normalize(mul(u_bakeNormalMatrix, vec4(bentPlayfield, 0.0)).xyz);
    }
 #endif
    const bool diffuseEnv = !is_metal && (diffuseMax > 0.0);

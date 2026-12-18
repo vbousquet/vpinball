@@ -230,8 +230,6 @@ private:
    void RenderStatics(); // Render background, then static parts if IsUsingStaticPrepass
    void RenderDynamics(); // Render static parts if not IsUsingStaticPrepass, then render dynamic parts
    void DrawBackground();
-   bool RenderBakedEnvironmentData(const string& scenePassName, RenderTarget* sceneRT);
-   void DisableBakedEnvironmentShading();
 
    // Output area mapping of the composition quads drawn on the output render target
    void MapToOutputArea(Vertex3D_TexelOnly* verts) const; // Map quad vertices from view clip space (-1..1) to this view's output area clip space
@@ -308,7 +306,6 @@ private:
    RenderTarget* m_pPostProcessRenderTarget3 = nullptr;
 
    RenderTarget* m_pReflectionBufferTexture = nullptr;
-   RenderTarget* m_pBakeDataTexture = nullptr;
 
    RenderTarget* m_pMotionBlurBufferTexture = nullptr;
 

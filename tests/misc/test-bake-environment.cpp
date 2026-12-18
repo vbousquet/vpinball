@@ -479,6 +479,18 @@ TEST_CASE("Bake scene extraction")
    CHECK(scene->parts[0].receiver);
    CHECK(scene->parts[0].occluder);
 
+   // Bake-aware render mesh copies are built from the render-space twin vertices: they must be
+   // 1:1 with the playfield-space scene vertices (xatlas sourceVertex indices address both).
+   CHECK(scene->renderVertices.size() == scene->vertices.size());
+   const BakeScene::PartSpan &primSpan = scene->parts[0];
+   REQUIRE(primSpan.vertexCount >= 4);
+   // The test primitive sits at the origin with unit size and no rotation: identity object
+   // transform, so the twin matches the authored mesh coordinates exactly.
+   CHECK(scene->renderVertices[primSpan.firstVertex].x == doctest::Approx(-5.f));
+   CHECK(scene->renderVertices[primSpan.firstVertex].y == doctest::Approx(-5.f));
+   CHECK(scene->renderVertices[primSpan.firstVertex].z == doctest::Approx(0.f));
+   CHECK(scene->partInvSpaceTransforms.size() > primSpan.stableKey);
+
    prim->m_d.m_alpha = 25.f;
    const std::unique_ptr<BakeScene> translucentScene = BakeScene::Extract(table);
    REQUIRE(translucentScene != nullptr);
@@ -522,8 +534,13 @@ TEST_CASE("Bake surface extraction uses only the raised top copy")
    const BakeScene::PartSpan &span = scene->parts[0];
    CHECK(span.vertexCount == 4);
    CHECK(span.indexCount == 6);
+   CHECK(span.submeshOrdinal == 0); // top face ordinal, matched by the render binding
+   CHECK(scene->renderVertices.size() == scene->vertices.size());
    for (uint32_t i = span.firstVertex; i < span.firstVertex + span.vertexCount; i++)
+   {
       CHECK(scene->vertices[i].z == doctest::Approx(55.f));
+      CHECK(scene->renderVertices[i].z == doctest::Approx(55.f));
+   }
 
    table->Release();
 }

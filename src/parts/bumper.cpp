@@ -252,6 +252,14 @@ void Bumper::Render(const unsigned int renderMask)
       RenderMeshDesc base;
       base.mesh = m_baseMeshBuffer;
       base.indexCount = bumperBaseNumIndices;
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            base.mesh = std::move(bakeMesh);
+            base.indexCount = 0;
+         }
+      }
       base.sortCenter = pos;
       base.uiEdgeMesh = &m_baseEdgeBuffer;
       base.edgeMode = UIEdgeMode::TriWire;
@@ -281,6 +289,14 @@ void Bumper::Render(const unsigned int renderMask)
       RenderMeshDesc cap;
       cap.mesh = m_capMeshBuffer;
       cap.indexCount = bumperCapNumIndices;
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 1))
+         {
+            cap.mesh = std::move(bakeMesh);
+            cap.indexCount = 0;
+         }
+      }
       cap.sortCenter = pos;
       cap.uiEdgeMesh = &m_capEdgeBuffer;
       cap.edgeMode = UIEdgeMode::TriWire;
