@@ -50,6 +50,11 @@ uniform mat4 orientation; // unit sphere object space to world space (rot * scal
 #ifdef MOTION
     uniform mat4 orientationPrev; // unit sphere object space to world space at the previous frame
 #endif
+#ifdef OUT_NORMAL
+// Per part screen space reflection attributes written to the second color attachment of the prepass:
+// x = perceptual roughness, y = reflection strength (consumed by the HiZ SSR pipeline)
+uniform vec4 ssrAttributes;
+#endif
 
 void main()
 {
@@ -106,10 +111,11 @@ void main()
                     motion = vec2(0.5 * delta.x, -0.5 * delta.y);
                 #endif
             }
-            gl_FragColor = vec4(N.xy, motion);
+            gl_FragData[0] = vec4(N.xy, motion);
         #else
-            gl_FragColor = vec4(N.xy, 0.0, 1.0);
+            gl_FragData[0] = vec4(N.xy, 0.0, 1.0);
         #endif
+        gl_FragData[1] = vec4(max(ssrAttributes.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
     #else
         gl_FragColor = vec4_splat(0.0);
     #endif
