@@ -105,6 +105,9 @@ void RenderView::ReleaseTargets()
    delete m_pOffscreenVRRight;
    m_pOffscreenVRRight = nullptr;
    ReleaseAORenderTargets();
+#if defined(ENABLE_BGFX)
+   ReleaseHiZSSRResources();
+#endif
 }
 
 RenderTarget* RenderView::GetOutput() const { return m_outputTarget != nullptr ? m_outputTarget : (m_outputWnd ? m_outputWnd->GetBackBuffer() : nullptr); }
@@ -511,7 +514,7 @@ Vertex2D RenderView::BackdropToClip(const Vertex2D& pos)
    }
 }
 
-void RenderView::UpdateBasicShaderMatrix(const Matrix3D& objectTrafo)
+void RenderView::UpdateBasicShaderMatrix(const Matrix3D& objectTrafo, const Matrix3D* const objectTrafoPrev)
 {
    RenderDevice* const rd = m_renderer->m_renderDevice;
    m_mvp.SetModel(objectTrafo);
@@ -535,6 +538,27 @@ void RenderView::UpdateBasicShaderMatrix(const Matrix3D& objectTrafo)
    rd->m_flasherShader->SetVector(ShaderUniform::cameraPosWorld, &m_mvp.GetCameraPos(0), m_mvp.m_nEyes);
    rd->m_DMDShader->SetMatrix(ShaderUniform::matRotViewProj, &m_mvp.GetRotViewProj(0), m_mvp.m_nEyes);
    rd->m_DMDShader->SetVector(ShaderUniform::cameraPosWorld, &m_mvp.GetCameraPos(0), m_mvp.m_nEyes);
+
+   // Previous frame camera transform of the active space reference and previous frame object transform,
+   // consumed by the motion vector variants of the depth prepass (fall back to the current transforms
+   // until a history is available)
+   if (m_renderer->IsMotionVectorPrepass())
+   {
+      const int refIndex = clamp(static_cast<int>(m_mvpSpaceReference), 0, 3);
+      const bool hasPrev = (m_prevFrameCamViewProjMask & (1u << refIndex)) != 0;
+      const bool hasCur = hasPrev || (m_curFrameCamViewProjMask & (1u << refIndex)) != 0;
+      rd->m_basicShader->SetMatrix(ShaderUniform::matRotViewProjPrev,
+         hasPrev     ? m_prevFrameCamViewProj[refIndex]
+            : hasCur ? m_curFrameCamViewProj[refIndex]
+                     : &m_mvp.GetRotViewProj(0),
+         m_mvp.m_nEyes);
+      rd->m_basicShader->SetVector(ShaderUniform::cameraPosWorldPrev,
+         hasPrev     ? m_prevFrameCamPos[refIndex]
+            : hasCur ? m_curFrameCamPos[refIndex]
+                     : &m_mvp.GetCameraPos(0),
+         m_mvp.m_nEyes);
+      rd->m_basicShader->SetMatrix(ShaderUniform::matWorldPrev, objectTrafoPrev ? objectTrafoPrev : &objectTrafo);
+   }
 
 #elif defined(ENABLE_DX9)
    rd->m_basicShader->SetMatrix(ShaderUniform::matWorld, &m_mvp.GetModel());
@@ -604,6 +628,22 @@ void RenderView::UpdateBallShaderMatrix()
    rd->m_ballShader->SetMatrix(ShaderUniform::matView, &m_mvp.GetView(0), m_mvp.m_nEyes);
    rd->m_ballShader->SetMatrix(ShaderUniform::matRotViewProj, &m_mvp.GetRotViewProj(0), m_mvp.m_nEyes);
    rd->m_ballShader->SetVector(ShaderUniform::cameraPosWorld, &m_mvp.GetCameraPos(0), m_mvp.m_nEyes);
+   if (m_renderer->IsMotionVectorPrepass())
+   {
+      const int refIndex = clamp(static_cast<int>(m_mvpSpaceReference), 0, 3);
+      const bool hasPrev = (m_prevFrameCamViewProjMask & (1u << refIndex)) != 0;
+      const bool hasCur = hasPrev || (m_curFrameCamViewProjMask & (1u << refIndex)) != 0;
+      rd->m_ballShader->SetMatrix(ShaderUniform::matRotViewProjPrev,
+         hasPrev     ? m_prevFrameCamViewProj[refIndex]
+            : hasCur ? m_curFrameCamViewProj[refIndex]
+                     : &m_mvp.GetRotViewProj(0),
+         m_mvp.m_nEyes);
+      rd->m_ballShader->SetVector(ShaderUniform::cameraPosWorldPrev,
+         hasPrev     ? m_prevFrameCamPos[refIndex]
+            : hasCur ? m_curFrameCamPos[refIndex]
+                     : &m_mvp.GetCameraPos(0),
+         m_mvp.m_nEyes);
+   }
 
 #elif defined(ENABLE_DX9)
    rd->m_ballShader->SetMatrix(ShaderUniform::matWorldViewProj, &m_mvp.GetModelViewProj(0), m_mvp.m_nEyes);
@@ -810,6 +850,21 @@ void RenderView::SetSpaceReference(PartGroupData::SpaceReference spaceReference,
    }
 
    m_mvpSpaceReference = spaceReference;
+
+   // Record the camera transform under which this frame's scene is rendered for this space reference, to feed
+   // the depth prepass motion vectors (skipped for passes which do not contribute to the scene prepass, e.g.
+   // the reflected passes whose reflected view would break the recorded camera history)
+   if (m_renderer->IsMotionVectorPrepass() && !m_renderer->IsRenderPass(Renderer::REFLECTION_PASS))
+   {
+      const int refIndex = clamp(static_cast<int>(spaceReference), 0, 3);
+      for (unsigned int eye = 0; eye < m_mvp.m_nEyes; eye++)
+      {
+         m_curFrameCamViewProj[refIndex][eye] = m_mvp.GetRotViewProj(eye);
+         m_curFrameCamPos[refIndex][eye] = m_mvp.GetCameraPos(eye);
+      }
+      m_curFrameCamViewProjMask |= 1u << refIndex;
+   }
+
    UpdateBasicShaderMatrix();
    UpdateBallShaderMatrix();
    if (m_hasClipPlane)
@@ -868,8 +923,9 @@ bool RenderView::IsUsingStaticPrepass() const
 bool RenderView::IsUsingDepthPrepass() const
 {
 #if defined(ENABLE_BGFX)
-   // The VR desktop mirror scene shares this renderer but its own render targets: keep it on the legacy path
-   return m_renderer->m_depthPrepassMode != 0 && !IsMirror();
+   // The VR desktop mirror scene shares this renderer but its own render targets: keep it on the legacy path.
+   // The HiZ SSR pipeline is built on the prepass (depth, normals, motion vectors, SSR attributes): it forces it on
+   return (m_renderer->m_depthPrepassMode != 0 || IsUsingHiZSSR()) && !IsMirror();
 #else
    return false; // The depth prepass shaders are only implemented for the BGFX backend
 #endif
@@ -879,9 +935,16 @@ bool RenderView::IsTemporalAccumulationInProgress() const
 {
    if (IsUsingStaticPrepass() && (m_isStaticPrepassDirty || m_staticPrepassAccumCount < STATIC_PRERENDER_ITERATIONS))
       return true;
-   for (const RenderProbe* probe : m_renderer->m_table->m_vrenderprobe)
-      if (probe->IsStaticAccumulationPending())
-         return true;
+#if defined(ENABLE_BGFX)
+   // The HiZ SSR temporal accumulation converges within a few seconds of a static camera (used by the
+   // render tests to capture the converged reflection instead of the early accumulation transient)
+   if (IsUsingHiZSSR() && m_ssrAccumFrames < 192)
+      return true;
+   if (!IsUsingHiZSSR())
+#endif
+      for (const RenderProbe* probe : m_renderer->m_table->m_vrenderprobe)
+         if (probe->IsStaticAccumulationPending())
+            return true;
    return false;
 }
 
@@ -900,13 +963,15 @@ RenderTarget* RenderView::GetDepthPrepassRenderTarget()
    // In 'Depth & Shaded Normals' mode, its color attachment holds the view space shaded normals (xy, fp16).
    // The scene's render targets ping pong between the two back buffer render targets (previous frame history), so
    // one prepass target is kept per scene render target, recreated on format or surface change.
-   const colorFormat format = m_renderer->m_depthPrepassMode >= 2 ? colorFormat::RG16F : colorFormat::GREY8;
+   const colorFormat format
+      = m_renderer->m_renderDevice->m_depthPrepassMotion ? colorFormat::RGBA16F : m_renderer->m_depthPrepassMode >= 2 ? colorFormat::RG16F : colorFormat::GREY8;
    RenderTarget* const sceneRT = GetMSAABackBufferTexture();
    for (int i = 0; i < 2; i++)
    {
       if (m_depthPrepassRT[i] == nullptr || m_depthPrepassSceneRT[i] != sceneRT)
          continue;
-      if (m_depthPrepassRT[i]->GetColorFormat() == format && m_depthPrepassRT[i]->GetWidth() == sceneRT->GetWidth() && m_depthPrepassRT[i]->GetHeight() == sceneRT->GetHeight())
+      if (m_depthPrepassRT[i]->GetColorFormat() == format && m_depthPrepassRT[i]->GetWidth() == sceneRT->GetWidth() && m_depthPrepassRT[i]->GetHeight() == sceneRT->GetHeight()
+         && (m_depthPrepassRT[i]->GetColorSampler2() != nullptr) == IsUsingHiZSSR())
       {
          m_depthPrepassSlot = i;
          return m_depthPrepassRT[i];
@@ -923,7 +988,7 @@ RenderTarget* RenderView::GetDepthPrepassRenderTarget()
    delete m_depthPrepassRT[slot];
    m_depthPrepassSceneRT[slot] = sceneRT;
    m_depthPrepassRT[slot] = new RenderTarget(m_renderer->m_renderDevice, GetBackBufferTexture()->m_type, "DepthPrepass"s, sceneRT->GetWidth(), sceneRT->GetHeight(), format,
-      true, 1, "Unable to create depth prepass render target!");
+      true, 1, "Unable to create depth prepass render target!", nullptr, false, IsUsingHiZSSR());
    return m_depthPrepassRT[slot];
 }
 
@@ -940,8 +1005,13 @@ void RenderView::RenderStatics()
    // commands that write to the depth buffer, into a dedicated non-MSAA depth surface (the scene depth can not be
    // shared since blended parts may write to it, breaking rendering of the parts behind them).
    const bool useDepthPrepass = IsUsingDepthPrepass();
+   // The shaded normals are emitted when the setting forces them, or when they are actually needed: passes
+   // consuming the motion vectors (stored in the 2 free channels of the promoted RGBA16F target) need them
+   rd->m_depthPrepassNormals = useDepthPrepass && (m_renderer->m_depthPrepassMode >= 2 || m_renderer->IsMotionVectorPrepass());
+   // Motion vectors are generated when a temporal accumulation pass can consume them (they use the 2 free
+   // channels of the target which is promoted to RGBA16F)
+   rd->m_depthPrepassMotion = rd->m_depthPrepassNormals && m_renderer->IsMotionVectorPrepass();
    rd->m_depthPrepassTarget = useDepthPrepass ? GetDepthPrepassRenderTarget() : nullptr;
-   rd->m_depthPrepassNormals = useDepthPrepass && m_renderer->m_depthPrepassMode >= 2;
 
    if (!useStaticPrepass)
    {
@@ -1468,6 +1538,204 @@ RenderTarget* RenderView::ApplyAdditiveScreenSpaceReflection(RenderTarget* rende
    return outputRT;
 }
 
+#if defined(ENABLE_BGFX)
+bool RenderView::IsUsingHiZSSR() const
+{
+   Renderer* const r = m_renderer;
+   // The deterministic HiZ SSR needs the depth prepass (depth, shaded normals, motion vectors and the SSR
+   // attribute attachment): it is only implemented on the BGFX backend, and not on mirror views which do
+   // not use the depth prepass (these keep the baked environment specular as their only reflection term).
+   // It activates either on the legacy global additive SSR authoring (a static amount on all parts), or
+   // when a planar reflection probe exists, since primitives then get their roughness/strength from it. It is
+   // not gated on the user's additive SSR setting since it also replaces the planar probes, which never were.
+   if (IsMirror())
+      return false;
+   const uint32_t frame = (uint32_t)g_pplayer->m_overall_frames;
+   if (m_hiZSSRCheckFrame == frame)
+      return m_hiZSSRCheckResult;
+   m_hiZSSRCheckFrame = frame;
+   bool active = r->m_table->m_enableSSR && r->m_table->m_SSRScale > 0.f;
+   if (!active)
+      for (const RenderProbe* probe : r->m_table->m_vrenderprobe)
+         if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
+         {
+            active = true;
+            break;
+         }
+   m_hiZSSRCheckResult = active;
+   return active;
+}
+
+void RenderView::ReleaseHiZSSRResources()
+{
+   if (bgfx::isValid(m_ssrHiZTex))
+   {
+      m_ssrHiZSampler->Invalidate();
+      bgfx::destroy(m_ssrHiZTex);
+      m_ssrHiZTex = BGFX_INVALID_HANDLE;
+   }
+   if (bgfx::isValid(m_ssrColorTex))
+   {
+      m_ssrColorSampler->Invalidate();
+      bgfx::destroy(m_ssrColorTex);
+      m_ssrColorTex = BGFX_INVALID_HANDLE;
+   }
+   delete m_ssrTraceRT;
+   m_ssrTraceRT = nullptr;
+   delete m_ssrDenoiseRT;
+   m_ssrDenoiseRT = nullptr;
+   delete m_ssrAccumRT[0];
+   m_ssrAccumRT[0] = nullptr;
+   delete m_ssrAccumRT[1];
+   m_ssrAccumRT[1] = nullptr;
+   m_ssrChainWidth = m_ssrChainHeight = m_ssrChainLayers = 0;
+   m_ssrAccumWrite = 0;
+   m_ssrAccumFrames = 0;
+}
+
+RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT)
+{
+   Renderer* const r = m_renderer;
+   RenderDevice* const rd = r->m_renderDevice;
+   RenderTarget* const sceneRT = GetBackBufferTexture();
+   const int width = sceneRT->GetWidth();
+   const int height = sceneRT->GetHeight();
+   const int layers = sceneRT->m_nLayers;
+   const int halfWidth = max(1, width / 2);
+   const int halfHeight = max(1, height / 2);
+   RenderTarget* const prepassRT = GetDepthPrepassRenderTarget();
+
+   // Lazily (re)create the mip chain textures and the half resolution targets at the backbuffer size
+   if (m_ssrChainWidth != width || m_ssrChainHeight != height || m_ssrChainLayers != layers)
+      ReleaseHiZSSRResources();
+   if (!bgfx::isValid(m_ssrHiZTex))
+   {
+      m_ssrChainWidth = width;
+      m_ssrChainHeight = height;
+      m_ssrChainLayers = layers;
+      const uint64_t chainFlags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
+      m_ssrHiZTex = bgfx::createTexture2D(width, height, true, layers, bgfx::TextureFormat::R32F, chainFlags);
+      m_ssrColorTex = bgfx::createTexture2D(width, height, true, layers, bgfx::TextureFormat::RGBA16F, chainFlags);
+      if (!bgfx::isValid(m_ssrHiZTex) || !bgfx::isValid(m_ssrColorTex))
+      {
+         ReleaseHiZSSRResources();
+         return renderedRT;
+      }
+      m_ssrHiZSampler = std::make_shared<Sampler>(rd, "SSR.HiZ"s, sceneRT->m_type, m_ssrHiZTex, bgfx::TextureFormat::R32F, width, height, false);
+      m_ssrColorSampler = std::make_shared<Sampler>(rd, "SSR.Color"s, sceneRT->m_type, m_ssrColorTex, bgfx::TextureFormat::RGBA16F, width, height, false);
+      m_ssrTraceRT = new RenderTarget(rd, sceneRT->m_type, "SSR.Trace"s, halfWidth, halfHeight, colorFormat::RGBA16F, false, 1,
+         "Unable to create SSR trace render target!");
+      m_ssrDenoiseRT = new RenderTarget(rd, sceneRT->m_type, "SSR.Denoise"s, halfWidth, halfHeight, colorFormat::RGBA16F, false, 1,
+         "Unable to create SSR denoise render target!");
+      for (int i = 0; i < 2; i++)
+      {
+         m_ssrAccumRT[i] = new RenderTarget(rd, sceneRT->m_type, i == 0 ? "SSR.Accum0"s : "SSR.Accum1"s, halfWidth, halfHeight, colorFormat::RGBA16F,
+            false, 1, "Unable to create SSR accumulation render target!", nullptr, false, true);
+         // Clear the history so that the first frames do not reproject garbage (the age channel would
+         // still weight it out, but NaNs would poison the neighborhood clamp)
+         rd->SetRenderTarget("SSR History Clear"s, m_ssrAccumRT[i], false, true);
+         rd->Clear(clearType::TARGET, 0);
+      }
+   }
+
+   rd->ResetRenderState();
+   rd->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::CULLMODE, RenderState::CULL_NONE);
+   rd->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
+   rd->SetRenderState(RenderState::ZENABLE, RenderState::RS_FALSE);
+
+   // View space reconstruction/projection matrices of the raymarcher (same convention as the AO pass)
+   const int nEyes = rd->m_nEyes;
+   Matrix3D matProjInv[2], matProj[2];
+   for (int eye = 0; eye < nEyes; eye++)
+   {
+      matProj[eye] = GetMVP().GetFlippedProj(eye);
+      matProjInv[eye] = matProj[eye];
+      matProjInv[eye].Invert();
+   }
+
+   // 1. Build the HiZ min depth pyramid from the depth prepass, and the roughness prefiltering color
+   // pyramid from the lit scene (compute workloads, ordered through the render target dependencies)
+   rd->GenerateMipChain(prepassRT, prepassRT->GetDepthTextureHandle(), m_ssrHiZTex, width, height, layers, true, "SSR HiZ Pyramid"s);
+   rd->GenerateMipChain(renderedRT, renderedRT->GetColorTextureHandle(), m_ssrColorTex, width, height, layers, false, "SSR Color Pyramid"s);
+
+   // 2. Half resolution deterministic mirror march against the HiZ pyramid (screen space cone tracing:
+   // 1 ray per pixel, the lobe integration being performed by the roughness prefiltered color pyramid)
+   rd->SetRenderTarget("SSR Trace"s, m_ssrTraceRT, true, true);
+   rd->AddRenderTargetDependency(prepassRT);
+   rd->AddRenderTargetDependency(renderedRT);
+   rd->AddRenderTargetDependency(rd->m_mipGenTarget); // Order after the pyramid generations (their passes target it)
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_hiz, m_ssrHiZSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
+   rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
+   rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
+   const float maxMipLevel = (float)(int)floor(log2((double)max(width, height)));
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f /* max ray distance: the reflected content is mostly the distant table interior */, 4.f /* thickness */,
+      0.f, maxMipLevel);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizScreen, (float)width, (float)height, (float)halfWidth, (float)halfHeight);
+   rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / width), (float)(1.0 / height), 0.f, 0.f);
+   rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_trace);
+   rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
+
+   // 3. Spatial filter of the march: roughness aware bilateral spreading of the mirror direction field
+   // and hit visibility aliasing, unrepresentable at half resolution and better blurred than aliased
+   rd->SetRenderTarget("SSR Denoise"s, m_ssrDenoiseRT, true, true);
+   rd->AddRenderTargetDependency(m_ssrTraceRT); // Chains the pyramid generations through the trace pass dependencies
+   rd->AddRenderTargetDependency(prepassRT);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_unfiltered, m_ssrTraceRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
+   rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
+   rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_denoise);
+   rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
+
+   // 4. Temporal accumulation with motion vector reprojection and neighborhood clamping (ping pong)
+   RenderTarget* const accumWriteRT = m_ssrAccumRT[m_ssrAccumWrite];
+   RenderTarget* const accumReadRT = m_ssrAccumRT[1 - m_ssrAccumWrite];
+   m_ssrAccumWrite = 1 - m_ssrAccumWrite;
+   rd->SetRenderTarget("SSR Temporal"s, accumWriteRT, true, true);
+   rd->AddRenderTargetDependency(m_ssrDenoiseRT);
+   rd->AddRenderTargetDependency(prepassRT);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, m_ssrDenoiseRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_history, accumReadRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_history_data, accumReadRT->GetColorSampler2());
+   rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrTemporal, 0.f /* alpha floor: cumulative average, converges noise free */, 0.5f /* motion rejection */, 0.f, 0.f);
+   rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_temporal);
+   rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
+
+   // 5. Full resolution joint bilateral resolve, compositing the reflection over the lit scene.
+   // Rays that missed or were occluded have a null confidence and fall back to the base shading,
+   // which already holds the baked/environment specular term
+   RenderTarget* const outputRT = GetReflectionBufferTexture();
+   rd->SetRenderTarget("SSR Resolve"s, outputRT, true);
+   rd->AddRenderTargetDependency(renderedRT);
+   rd->AddRenderTargetDependency(prepassRT);
+   rd->AddRenderTargetDependency(accumWriteRT);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_filtered, renderedRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_accum, accumWriteRT->GetColorSampler());
+   rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
+   rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
+   rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
+   rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_resolve);
+   rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
+   if (g_pplayer->GetProfilingMode() == PF_ENABLED)
+      r->m_gpu_profiler.Timestamp(GTS_SSR);
+   m_ssrAccumFrames++;
+   return outputRT;
+}
+#endif
+
+
 
 bool RenderView::UseOutputDithering(const RenderTarget* outputRT) const
 {
@@ -1639,6 +1907,13 @@ void RenderView::SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonema
          matProjInv[eye].Invert();
       }
       rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
+   }
+   else if (infoMode == IF_MOTION_VECTORS)
+   {
+      tonemapTechnique = ShaderTechnique::fb_prepass_motion;
+      RenderTarget* const prepassRT = GetDepthPrepassRenderTarget();
+      rd->AddRenderTargetDependency(prepassRT);
+      rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
    }
    else if (infoMode == IF_RENDER_PROBES)
       tonemapTechnique = r->m_toneMapper == TM_REINHARD ? ShaderTechnique::fb_rhtonemap
@@ -2359,11 +2634,26 @@ void RenderView::Render()
    // fold the layout transforms into the headset's latest located pose, else into the playfield
    // camera just established into m_mvp
    SetupSpaceViews();
+
+   // Roll the camera transform history consumed by the depth prepass motion vectors
+   m_prevFrameCamViewProjMask = m_curFrameCamViewProjMask;
+   m_curFrameCamViewProjMask = 0;
+   for (int i = 0; i < 4; i++)
+      if (m_prevFrameCamViewProjMask & (1u << i))
+         for (int eye = 0; eye < 2; eye++)
+         {
+            m_prevFrameCamViewProj[i][eye] = m_curFrameCamViewProj[i][eye];
+            m_prevFrameCamPos[i][eye] = m_curFrameCamPos[i][eye];
+         }
+
    SetSpaceReference(PartGroupData::SpaceReference::Playfield, true);
 
    // Per view shader state (the shared shaders are used by all views, each setting them before its own passes)
    rd->m_basicShader->SetVector(
       ShaderUniform::w_h_height, (float)(1.0 / (double)GetMSAABackBufferTexture()->GetWidth()), (float)(1.0 / (double)GetMSAABackBufferTexture()->GetHeight()), 0.0f, 0.0f);
+   // Default HiZ SSR reflection attributes for all the parts (overridden per part by primitives assigned to a
+   // reflection probe, and restored to this default after their draws): sharp lobe weighted by the global SSR strength
+   rd->m_basicShader->SetVector(ShaderUniform::ssrAttributes, 0.1f, r->m_table->m_SSRScale, 0.f, 0.f);
    const vec4 ballLighting = rd->m_ballShader->GetVector(ShaderUniform::w_h_disableLighting);
    rd->m_ballShader->SetVector(ShaderUniform::w_h_disableLighting, 1.5f / (float)GetPreviousBackBufferTexture()->GetWidth(), 1.5f / (float)GetPreviousBackBufferTexture()->GetHeight(),
       ballLighting.z, ballLighting.w);
@@ -2488,8 +2778,14 @@ void RenderView::Render()
    r->ClearEmbeddedAncillaryWindow(VPXWindowId::VPXWINDOW_ScoreView, g_pplayer->m_scoreViewOutput, renderedRT);
    r->ClearEmbeddedAncillaryWindow(VPXWindowId::VPXWINDOW_Topper, g_pplayer->m_topperOutput, renderedRT);
 
-   // Add screen space reflections
-   renderedRT = ApplyAdditiveScreenSpaceReflection(renderedRT);
+   // Add screen space reflections: the deterministic HiZ pipeline fully replaces the legacy additive
+   // smear on the BGFX backend (the legacy path remains for the other backends and mirror views)
+#if defined(ENABLE_BGFX)
+   if (IsUsingHiZSSR())
+      renderedRT = ApplyHiZScreenSpaceReflection(renderedRT);
+   else
+#endif
+      renderedRT = ApplyAdditiveScreenSpaceReflection(renderedRT);
 
    // Compute AO contribution (to be applied later, with tonemapping)
    if (r->GetAOMode() == 2) // Only process for dynamic AO

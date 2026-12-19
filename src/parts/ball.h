@@ -265,6 +265,8 @@ public:
    Vertex3Ds m_lastRenderedPos; // position where last render occured
    Vertex3Ds m_lastRenderedScale { 1.f, 1.f, 1.f }; // radii of the rendered anti-stretched ellipsoid
 
+   PrevFrameValue<Matrix3D> m_prevOrientation; // Previous frame orientation, for the depth prepass motion vectors
+
    bool m_runtimeBall = false; // Created by the player during a play session (script or automation), not part of the authored table
 
 private:

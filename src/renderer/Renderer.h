@@ -65,6 +65,7 @@ struct RenderMeshDesc
    Vertex3Ds sortCenter; // Center used for transparency sorting
    float depthBias = 0.f;
    const Matrix3D* transform = nullptr; // Optional object transform, applied while drawing
+   const Matrix3D* prevTransform = nullptr; // Optional previous object transform for motion vectors
    bool transparent = false; // True to sort the draw with the transparent commands
 
    std::shared_ptr<MeshBuffer>* uiFillMesh = nullptr; // Optional UI fill mesh (defaults to 'mesh')
@@ -149,7 +150,10 @@ public:
       // bake does not even need revalidation for these edits.
       MarkStaticsDirty(false);
    }
-   void UpdateBasicShaderMatrix(const Matrix3D& objectTrafo = Matrix3D::MatrixIdentity()) { m_activeView->UpdateBasicShaderMatrix(objectTrafo); }
+   void UpdateBasicShaderMatrix(const Matrix3D& objectTrafo = Matrix3D::MatrixIdentity(), const Matrix3D* const objectTrafoPrev = nullptr)
+   {
+      m_activeView->UpdateBasicShaderMatrix(objectTrafo, objectTrafoPrev);
+   }
    void UpdateBallShaderMatrix() { m_activeView->UpdateBallShaderMatrix(); }
    void UpdateDesktopBackdropShaderMatrix(bool basic, bool light, bool flasherDMD) { m_activeView->UpdateDesktopBackdropShaderMatrix(basic, light, flasherDMD); }
    void UpdateStereoShaderState();
@@ -311,6 +315,7 @@ public:
    ShaderTechnique GetBakeTechnique(ShaderTechnique technique, const std::shared_ptr<MeshBuffer>& mesh) const;
    // Binds the bake atlas, AO strength and bent-normal frame conversion for a bake-aware copy (no-op otherwise).
    void BindBakeShading(const std::shared_ptr<MeshBuffer>& mesh) const;
+   bool IsMotionVectorPrepass() const; // True when the shaded depth prepass also generates camera/object motion vectors
 
    bool UseAnisoFiltering() const;
    void SetAnisoFiltering(bool enable);

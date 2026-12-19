@@ -140,6 +140,12 @@ public:
                          const int x1 = -1, const int y1 = -1, const int w1 = -1, const int h1 = -1,
                          const int x2 = -1, const int y2 = -1, const int w2 = -1, const int h2 = -1,
                          const int srcLayer = -1, const int dstLayer = -1);
+#if defined(ENABLE_BGFX)
+   // Record the generation of a mip chain texture from a source texture (which may be a depth texture) in a dedicated
+   // pass targeting dependencyRT (the render target whose content the source is, ordering the generation after its
+   // writers and before its consumers through the usual render target dependency machinery)
+   void GenerateMipChain(RenderTarget* dependencyRT, bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce, const string& name);
+#endif
    void DrawMesh(Shader* shader, const bool isTranparentPass, const Vertex3Ds& center, const float depthBias, std::shared_ptr<MeshBuffer> mb, const PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount);
 #if defined(ENABLE_BGFX)
    void DrawTransientMesh(Shader* shader, const bool isTransparentPass, const float depth, std::shared_ptr<UIListGeometry> geo, const PrimitiveTypes type,
@@ -300,6 +306,7 @@ public:
 #endif
    RenderTarget* m_depthPrepassTarget = nullptr; // When set, draw commands of passes flagged to emit into it (RenderPass::m_depthPrepassTarget) that write to the depth buffer are cloned into the last pass targeting it
    bool m_depthPrepassNormals = false; // When set, the depth prepass also writes view space shaded normals to its color attachment
+   bool m_depthPrepassMotion = false; // When set, the shaded normals depth prepass target is promoted to RGBA16F and also writes the camera/object motion vectors to its 2 free channels
 
 private:
    const bool m_isAnaglyph;
@@ -475,6 +482,13 @@ public:
    uint32_t GetLastPresentFrameIdx() const { return m_lastPresentFrameIdx; }
    vector<std::function<void()>> m_renderThreadJobs;
    std::mutex m_renderThreadJobsMutex;
+   // Tiny dummy render target of the compute mip chain generation passes (they perform no draw but need a pass target)
+   RenderTarget* m_mipGenTarget = nullptr;
+
+   // Render target mip chain generation programs (cs_rtmip), indexed by mode (copy/min/box x r32f/rgba16f) then array flag
+   bgfx::ProgramHandle m_rtMipPrograms[8] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+   bgfx::UniformHandle m_rtMipInfoUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_rtMipSamplerUniform = BGFX_INVALID_HANDLE;
 
    uint64_t m_lastGPUFrameLength = 0;
 

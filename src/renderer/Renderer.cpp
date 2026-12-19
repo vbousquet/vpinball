@@ -1004,6 +1004,9 @@ void Renderer::SetupShaders()
    UpdateBasicShaderMatrix();
    m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_env, m_envSampler);
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
+   // Default HiZ SSR attributes of all parts (the additive global SSR amount of the legacy smear): probe reflected
+   // primitives override this per part with their own strength/roughness, restored to this default after their draw
+   m_renderDevice->m_basicShader->SetVector(ShaderUniform::ssrAttributes, 0.05f, m_table->m_enableSSR ? m_table->m_SSRScale : 0.f, 0.f, 0.f);
 
    UpdateBallShaderMatrix();
    m_renderDevice->m_ballShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
@@ -1850,7 +1853,7 @@ void Renderer::RenderMesh(const unsigned int renderMask, RenderMeshDesc& draw, c
 {
    assert(draw.mesh != nullptr);
    if (draw.transform != nullptr)
-      UpdateBasicShaderMatrix(*draw.transform);
+      UpdateBasicShaderMatrix(*draw.transform, draw.prevTransform);
 
    if (renderMask & UI_FILL)
    {
@@ -3120,4 +3123,28 @@ int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic, 3=Baked
    if (selected == AOMode::Dynamic)
       return static_cast<int>(AOMode::Dynamic);
    return IsUsingStaticPrepass() ? static_cast<int>(AOMode::Static) : 0; // If AO is static prepass only, and we are running without it, disable AO
+}
+
+bool Renderer::IsMotionVectorPrepass() const
+{
+   // Motion vectors are written to the 2 free channels of the shaded depth prepass target to feed temporal
+   // accumulation passes, only when the camera can be moving. This is always the case in VR (which disables
+   // the static prepass), and more generally whenever the static prepass is disabled, covering the editor,
+   // headtracking and plugin driven dynamic cameras. Only implemented for the BGFX backend for the time being.
+   // Needing the shaded prepass normals, this also activates them even when the prepass setting does not force them.
+#if defined(ENABLE_BGFX)
+   // The HiZ SSR temporal accumulation needs them even under a static camera (ball/object motion). Its
+   // activation condition mirrors RenderView::IsUsingHiZSSR (global SSR authoring or planar reflection probes)
+   bool hiZSSR = m_table->m_enableSSR && m_table->m_SSRScale > 0.f;
+   if (!hiZSSR)
+      for (const RenderProbe* probe : m_table->m_vrenderprobe)
+         if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
+         {
+            hiZSSR = true;
+            break;
+         }
+   return !IsUsingStaticPrepass() || hiZSSR;
+#else
+   return false;
+#endif
 }

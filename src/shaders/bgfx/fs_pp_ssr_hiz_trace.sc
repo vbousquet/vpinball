@@ -1,0 +1,155 @@
+// license:GPLv3+
+
+// Screen space reflection march, at half resolution, 1 deterministic ray per pixel: for each pixel
+// with a reflective surface (strength from the depth prepass attribute attachment), the mirror
+// reflection direction is marched against the HiZ min depth pyramid built from the depth prepass.
+// The hit color is read from the roughness prefiltered color pyramid at the mip matching the lobe
+// footprint (screen space cone tracing: the lobe integration is performed by the prefiltering, not
+// by stochastic sampling, so the per frame output is noise free by construction). Visibility is
+// continuous: hit validation is a smooth weight instead of a binary test, and uncovered rays fall
+// back to the blurred scene content at the ray end instead of black, so the output is a continuous
+// function of the screen position (binary hit/miss converges to an aliased hit rate field, the moire
+// that plagued the stochastic variant). The output is the reflection radiance, temporally stabilized
+// in a later pass.
+
+#ifdef STEREO
+$input v_texcoord0, v_eye
+#else
+$input v_texcoord0
+#endif
+
+#include "common.sh"
+
+uniform vec4 w_h_height; // xy = inverse full resolution size (the march output is half resolution)
+uniform vec4 u_ssrHizParams; // x = max ray distance (view units), y = depth thickness, z = unused (was the jitter frame index), w = HiZ mip count - 1
+uniform vec4 u_ssrHizScreen; // xy = full resolution size, zw = half resolution size
+
+SAMPLER2DSTEREO(tex_depth,      4);  // Depth prepass depth attachment
+SAMPLER2DSTEREO(tex_normals,    6);  // Depth prepass color attachment: xy = shaded normal, zw = motion vector
+SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
+SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
+SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
+
+#include "ssr_hiz_common.sh"
+
+void main()
+{
+   // This pass is run at half resolution: sample the full resolution inputs at the same uv
+   const vec2 u = v_texcoord0;
+
+   const float depth0 = texStereoNoLod(tex_depth, u).x;
+   if ((depth0 == 1.0) || (depth0 == 0.0)) // Sky or ancillary window: no reflection receiver
+   {
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+      return;
+   }
+
+   const vec4 attrib = texStereoNoLod(tex_ssr_attrib, u);
+   const float roughness = attrib.x;
+   const float strength = attrib.y;
+   if (strength < 0.005)
+   {
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+      return;
+   }
+
+   const vec2 nxy = texStereoNoLod(tex_normals, u).xy;
+   vec3 N = ssrDecodeNormal(nxy);
+   const vec3 posV = ssrDepthToViewPos(u, depth0 SSR_EYE_ARG);
+   const vec3 V = -normalize(posV); // toward the viewer (view space, camera at origin looking down -z or +z?)
+   // The prepass normals are stored sign ambiguous: they are flipped to positive z before storage so
+   // that z can be reconstructed from xy, but z positive is not viewer facing for the near horizontal
+   // normals of vertical surfaces (typ. the side walls), whose z sign depends on the camera pitch
+   // instead. The decode thus recovers the true normal or its exact negation, which is harmless for
+   // the reflection direction (invariant under normal negation) but corrupts everything consuming the
+   // orientation: the backface exit below firing spuriously, the self intersection origin bias going
+   // into the surface, and the planar reflector test reporting the wrong wall. Since a visible surface
+   // always faces the viewer, the orientation is recovered by flipping toward him
+   if (dot(N, V) < 0.0)
+      N = -N;
+
+   // Deterministic mirror direction: the lobe integration is performed by the roughness prefiltered
+   // color pyramid (sampled at the lobe footprint below), not by jittered stochastic sampling. The
+   // perceptual roughness floor still applies to the mip selection: perfect mirrors can not be
+   // represented in screen space since the mirror direction field of curved surfaces is high frequency,
+   // and the prefiltered mips integrate it away, as the legacy probe blur did. Note that a deterministic
+   // direction alone converged to the binary hit rate field in an earlier experiment: it is the
+   // continuous visibility below (smooth validation, fallback radiance instead of black misses) that
+   // makes it viable, following the industry standard screen space cone tracing model.
+   const float clampedRoughness = max(roughness, 0.12);
+   // No backface exclusion: the decoded normal is oriented toward the viewer above, so the reflection
+   // direction always points into the visible half space (dot(R, N) == dot(V, N) > 0 by construction)
+   const vec3 R = reflect(-V, N);
+
+   // March in uvz space, from the surface point to the ray end at the max distance. The origin is biased
+   // along the surface normal: reflection directions close to parallel to the receiver surface race it in
+   // depth (the ray z slope barely differs from the surface z slope), otherwise reporting self hits on the
+   // receiver itself a few units away, masking the true reflected content (typ. ball reflections in the
+   // upper playfield, seen at grazing angles)
+   const float maxDist = u_ssrHizParams.x;
+   const vec3 origin = posV + N * 1.5;
+   // Clamp the ray end in front of the camera near plane: reflections of content behind the camera can
+   // not be resolved in screen space (view space looks down -z, so the end must stay at negative z), and
+   // projecting a point behind the camera flips the screen position, sending the marcher in a nonsense
+   // direction. This hits curved vertical surfaces (typ. plastics arching over the playfield) whose mirror
+   // direction tilts backward. The clamped ray ends at the near plane, where the fallback radiance applies.
+   float rayDist = maxDist;
+   if (R.z > 0.0001)
+   {
+      const float tBack = (-0.5 - origin.z) / R.z; // parametric distance to the near plane along the ray
+      rayDist = clamp(tBack * 0.95, 0.0, maxDist);
+   }
+   const vec3 uvz0 = ssrViewToUvZ(origin SSR_EYE_ARG);
+   const vec3 uvz1 = ssrViewToUvZ(origin + R * rayDist SSR_EYE_ARG);
+   // Deterministic lockstep march: the moire this was feared to cause is instead suppressed by the
+   // continuous visibility below, and temporal stability requires a stable per frame output
+   vec4 hit = ssrHiZMarch(uvz0, uvz1, u_ssrHizScreen.xy, u_ssrHizParams.w, 0.0 SSR_EYE_ARG);
+
+   // Continuous hit validation: the thickness test measures how closely the ray converged to the depth
+   // surface in view space, and instead of a binary accept/reject the hit weight ramps down across the
+   // tolerance window. Binary validation is what turns the hit/miss pattern into an aliased, noise like
+   // image; a continuous weight makes the reflection a continuous function of the screen position.
+   float quality = 0.0;
+   if (hit.w > 0.0) // The march converged inside the screen (0 on screen exit or iteration overflow)
+   {
+      const float hitDepth = texStereoNoLod(tex_depth, hit.xy).x;
+      const vec3 surfaceV = ssrDepthToViewPos(hit.xy, hitDepth SSR_EYE_ARG);
+      const vec3 rayHitV = ssrDepthToViewPos(hit.xy, hit.z SSR_EYE_ARG);
+      const float rayLen = length(rayHitV - posV);
+      const float depthDelta = abs(rayHitV.z - surfaceV.z);
+      const float thickTol = u_ssrHizParams.y + rayLen * 0.05;
+      const float thickW = 1.0 - smoothstep(0.25 * thickTol, thickTol, depthDelta);
+      // Screen edge fade: hit content near the screen edges is partial and unreliable
+      const vec2 edgeDist = min(hit.xy, 1.0 - hit.xy);
+      const float edgeW = saturate(min(edgeDist.x, edgeDist.y) * 20.0);
+      quality = thickW * edgeW;
+      // No distance fade: the reflected content of a pinball table is mostly its own distant interior
+      // (upper playfield structures, backbox, cabinet walls), several hundreds of units away. Cutting
+      // it off discards valid hits exactly where the open playfield reflections live, and since the
+      // cutoff distance is view dependent it shows as a brightness discontinuity line across the
+      // playfield, moving with the camera orientation. Long rays are naturally limited by the march
+      // iteration budget and their growing thickness tolerance instead.
+   }
+
+   // Sample the prefiltered color pyramid at the mip matching the lobe footprint: the cone starts with a null
+   // section at the receiver and opens with the lobe aperture, so its section at the hit distance, projected back
+   // to the screen, is independent of the distance (screen space cone tracing): aperture x projection scale, the
+   // reflection direction deviation of the GGX lobe being proportional to the squared perceptual roughness
+   const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1]; // vertical pixels per projected unit at unit distance
+   const float aperture = 2.0 * clampedRoughness * clampedRoughness; // characteristic reflection deviation of the lobe, in radians
+   const float footprintPixels = max(aperture * projScale, 1.0);
+   const float colorLod = clamp(log2(footprintPixels), 0.0, u_ssrHizParams.w);
+
+   // Fallback radiance: rays that did not converge to a validated surface (screen exit, iteration
+   // overflow, failed thickness) still carry the best available guess instead of black, the blurred
+   // scene content at the ray end, as production screen space reflections do. Since the reflected
+   // content of a pinball table is mostly its own interior, scene content is a good guess, and being
+   // deliberately over blurred, the guess hides its own error. The continuous blend between hit and
+   // fallback radiance is what makes the output free of binary discontinuities.
+   const vec2 sampleUV = saturate(hit.xy);
+   const vec3 hitRad = texStereoLod(tex_ssr_color, sampleUV, colorLod).rgb;
+   const vec3 fallbackRad = texStereoLod(tex_ssr_color, sampleUV, min(colorLod + 3.0, u_ssrHizParams.w)).rgb;
+   const vec3 radiance = mix(fallbackRad, hitRad, quality);
+
+   gl_FragColor = vec4(radiance, 1.0);
+}

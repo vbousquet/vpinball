@@ -12,6 +12,12 @@ $output v_worldPos, v_normal, v_texcoord0
 #ifdef CLIP
     $output v_clipDistance
 #endif
+#ifdef MOTION
+    // Clip position under the current and previous frame camera transforms, evaluated per pixel to
+    // derive the screen space motion vector written to the 2 free channels of the prepass target
+    $output v_clipPos
+    $output v_prevClipPos
+#endif
 
 #include "common.sh"
 
@@ -39,6 +45,20 @@ uniform mat4 matWorld;
 #ifdef CLIP
     uniform vec4 clip_plane;
 #endif
+#ifdef MOTION
+    uniform mat4 matWorldPrev;
+    #ifdef STEREO
+        uniform mat4 matRotViewProjPrev[2];
+        uniform vec4 cameraPosWorldPrev[2];
+        #define mRotViewProjPrev    matRotViewProjPrev[int(round(v_eye))]
+        #define cCameraPosWorldPrev cameraPosWorldPrev[int(round(v_eye))].xyz
+    #else
+        uniform mat4 matRotViewProjPrev;
+        uniform vec4 cameraPosWorldPrev;
+        #define mRotViewProjPrev    matRotViewProjPrev
+        #define cCameraPosWorldPrev cameraPosWorldPrev.xyz
+    #endif
+#endif
 
 void main()
 {
@@ -59,5 +79,10 @@ void main()
     // that comes from baking the large camera translation into matWorldViewProj on the CPU.
     vec3 wpos_rel = tpos.xyz - cCameraPosWorld;
     gl_Position = mul(mRotViewProj, vec4(wpos_rel, 1.0));
+    #ifdef MOTION
+        v_clipPos = gl_Position;
+        const vec3 prevPos = mul(matWorldPrev, pos).xyz;
+        v_prevClipPos = mul(mRotViewProjPrev, vec4(prevPos - cCameraPosWorldPrev, 1.0));
+    #endif
     v_texcoord0 = a_texcoord0;
 }

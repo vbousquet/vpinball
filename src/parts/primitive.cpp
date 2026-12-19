@@ -927,6 +927,17 @@ void Primitive::RenderRelease()
    m_renderer = nullptr;
 }
 
+// Maps the probe roughness authoring (0..12, a screen space blur kernel size in the legacy probe pipeline) to a
+// perceptual GGX roughness for the HiZ SSR cone tracing. The values are derived from the legacy blur kernel sizes
+// (effective full resolution blur, accounting for the 2x downscale of the higher roughnesses): the angular lobe
+// aperture is proportional to the squared perceptual roughness, so perceptual r = k.sqrt(blur), normalized so that
+// the maximum authoring reaches r = 0.16 (the legacy blurs stay small, a few tens of pixels at most)
+static float ProbeRoughnessToPerceptual(const int roughness)
+{
+   static constexpr float perceptual[] = { 0.0f, 0.067f, 0.077f, 0.091f, 0.098f, 0.111f, 0.122f, 0.130f, 0.139f, 0.157f, 0.172f, 0.186f, 0.22f };
+   return perceptual[clamp(roughness, 0, 12)];
+}
+
 void Primitive::Render(const unsigned int renderMask)
 {
    assert(m_renderer != nullptr);
@@ -972,9 +983,16 @@ void Primitive::Render(const unsigned int renderMask)
       return;
    
    // only render if we have dynamic reflections to render above the statically prerendered primitive
-   RenderTarget *const reflections = reflection_probe ? reflection_probe->Render(renderMask) : nullptr;
+   // When the HiZ SSR pipeline owns the reflections, the probe mirror compositing is skipped entirely:
+   // probes become pure data sources (roughness/strength attributes) and are not even rendered anymore
+#if defined(ENABLE_BGFX)
+   const bool hiZSSR = m_renderer->GetActiveView() != nullptr && m_renderer->GetActiveView()->IsUsingHiZSSR();
+#else
+   const bool hiZSSR = false;
+#endif
+   RenderTarget *const reflections = reflection_probe && !hiZSSR ? reflection_probe->Render(renderMask) : nullptr;
    if (isDynamicOnly && m_d.m_staticRendering && !isPBR && (reflections == nullptr))
-      return;
+      return; 
 
    // Update lightmap before checking anything that uses alpha
    float alpha = m_d.m_alpha;
@@ -1000,6 +1018,7 @@ void Primitive::Render(const unsigned int renderMask)
       RecalculateMatrices();
       if (m_vertexBufferRegenerate)
       {
+         // Vertex (keyframe/regen) motion is not captured by matWorldPrev and may cause visual glitches in the depth prepass motion vectors
          m_mesh.UploadToVB(m_meshBuffer->m_vb, m_currentFrame);
          m_vertexBufferRegenerate = false;
       }
@@ -1018,7 +1037,7 @@ void Primitive::Render(const unsigned int renderMask)
    const uint32_t meshIndexCount = m_groupdRendering ? m_numGroupIndices : meshBuffer == m_meshBuffer ? (uint32_t)m_mesh.NumIndices() : meshBuffer->m_ib->m_count;
 
    // set transform
-   m_renderer->UpdateBasicShaderMatrix(m_fullMatrix);
+   m_renderer->UpdateBasicShaderMatrix(m_fullMatrix, m_prevFullMatrix.Update(m_fullMatrix, g_pplayer->m_overall_frames));
 
    // Skip parts entirely outside the view (like VR room parts behind the player). Animated meshes (frames may leave the static mesh
    // bounds) and grouped parts (drawn from a merged buffer) are always drawn
@@ -1094,6 +1113,14 @@ void Primitive::Render(const unsigned int renderMask)
       m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::lightCenter_doShadow, m_lightmap->m_d.m_vCenter.x, m_lightmap->m_d.m_vCenter.y, m_lightmap->GetCurrentHeight(), 1.0f);
       m_renderer->m_renderDevice->m_basicShader->SetFloat(ShaderUniform::lightRadius, m_lightmap->GetLightRadius());
    }
+
+   // HiZ SSR per part reflection attributes, written to the depth prepass attribute attachment (cloned prepass
+   // commands inherit this shader state): probe reflected parts receive their reflection strength and roughness,
+   // plus the global additive SSR amount shared by all parts when the table enables it (like the legacy additive smear)
+   const float ssrBase = m_ptable->m_enableSSR ? m_ptable->m_SSRScale : 0.f;
+   const float ssrStrength = (reflection_probe ? m_d.m_reflectionStrength : 0.f) + ssrBase;
+   const float ssrRoughness = reflection_probe ? ProbeRoughnessToPerceptual(reflection_probe->GetRoughness()) : 0.05f;
+   m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::ssrAttributes, ssrRoughness, ssrStrength, 0.f, 0.f);
 
    if (m_d.m_addBlend)
    {
@@ -1221,6 +1248,7 @@ void Primitive::Render(const unsigned int renderMask)
    m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::lightCenter_doShadow, 0.0f, 0.0f, 0.0f, 0.0f);
    m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::staticColor_Alpha, 1.0f, 1.0f, 1.0f, 1.0f);
    m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::fDisableLighting_top_below, 0.f, 0.f, 0.f, 0.f);
+   m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::ssrAttributes, 0.05f, m_ptable->m_enableSSR ? m_ptable->m_SSRScale : 0.f, 0.f, 0.f);
 }
 
 void Primitive::UpdateAnimation(const float diff_time_msec)

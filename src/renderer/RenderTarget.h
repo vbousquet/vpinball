@@ -19,7 +19,7 @@ public:
    RenderTarget(RenderDevice* const rd, const SurfaceType type, bgfx::FrameBufferHandle fbh, bgfx::TextureHandle colorTex, bgfx::TextureFormat::Enum colFormat,
       bgfx::TextureHandle depthTex, bgfx::TextureFormat::Enum depthFormat, const string& name, const int width, const int height, const colorFormat format);
    #endif
-   RenderTarget(RenderDevice* const rd, const SurfaceType type, const string& name, const int width, const int height, const colorFormat format, bool with_depth, int nMSAASamples, const char* failureMessage, RenderTarget* sharedDepth = nullptr, const bool withMipmaps = false);
+   RenderTarget(RenderDevice* const rd, const SurfaceType type, const string& name, const int width, const int height, const colorFormat format, bool with_depth, int nMSAASamples, const char* failureMessage, RenderTarget* sharedDepth = nullptr, const bool withMipmaps = false, const bool withExtraColorAttachment = false);
    ~RenderTarget();
 
    void Activate(const int layer = -1);
@@ -27,7 +27,13 @@ public:
    static int GetCurrentRenderLayer();
 
    bool IsBackBuffer() const { return m_is_back_buffer; }
+#if defined(ENABLE_BGFX)
+   bgfx::TextureHandle GetColorTextureHandle() const { return m_color_tex; }
+   bgfx::TextureHandle GetDepthTextureHandle() const { return m_depth_tex; }
+#endif
    std::shared_ptr<Sampler> GetColorSampler() const { return m_color_sampler; }
+   // Optional second color attachment (MRT, BGFX only), e.g. motion vectors or temporal accumulation data
+   std::shared_ptr<Sampler> GetColorSampler2() const { return m_color_sampler2; }
    void UpdateDepthSampler(bool insideBeginEnd);
    std::shared_ptr<Sampler> GetDepthSampler() const { return m_depth_sampler; }
 
@@ -72,6 +78,7 @@ private:
    const bool m_has_depth;
    const bool m_shared_depth;
    std::shared_ptr<Sampler> m_color_sampler;
+   std::shared_ptr<Sampler> m_color_sampler2;
    std::shared_ptr<Sampler> m_depth_sampler;
 
    static RenderTarget* current_render_target;
@@ -79,6 +86,7 @@ private:
 
 #if defined(ENABLE_BGFX)
    bgfx::TextureHandle m_color_tex = BGFX_INVALID_HANDLE;
+   bgfx::TextureHandle m_color_tex2 = BGFX_INVALID_HANDLE;
    bgfx::TextureFormat::Enum m_colorFormat = bgfx::TextureFormat::Count;
    bgfx::TextureHandle m_depth_tex = BGFX_INVALID_HANDLE;
    bgfx::TextureFormat::Enum m_depthFormat = bgfx::TextureFormat::Count;

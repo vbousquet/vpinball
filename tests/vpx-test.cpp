@@ -116,7 +116,7 @@ void CaptureRender(const string& tablePath, const string& screenshotPath)
    msgpi_msg_callback onPrepareFrame = [](const unsigned int msgId, void* context, void* msgData)
    {
       CaptureState* state = reinterpret_cast<CaptureState*>(context);
-      if (state->captureRequested || g_pplayer->m_overall_frames < 25)
+      if (state->captureRequested || g_pplayer->m_overall_frames < (getenv("VPX_TEST_CAPTURE_FRAME") ? atoi(getenv("VPX_TEST_CAPTURE_FRAME")) : 25))
          return;
       if (g_pplayer->m_renderer->IsTemporalAccumulationInProgress())
       {

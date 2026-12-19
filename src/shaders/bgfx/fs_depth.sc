@@ -4,6 +4,9 @@
 // - base variant only performs alpha testing/discards, as color writes are masked out
 // - OUT_NORMAL variant outputs the view space shaded normal xy (normal mapping applied), with the
 //   z component reconstructed by consumers (normal is flipped to always face the viewer)
+// - OUT_NORMAL+MOTION additionally outputs the camera motion vector in zw: the screen space UV
+//   displacement of the pixel between the previous and the current frame, consumed by the AO
+//   temporal accumulation when the camera is dynamic (VR or headtracking)
 
 // Inputs must exactly match the vertex shader outputs (vs_depth & vs_ball)
 $input v_worldPos, v_normal, v_texcoord0
@@ -13,11 +16,19 @@ $input v_worldPos, v_normal, v_texcoord0
 #ifdef CLIP
     $input v_clipDistance
 #endif
+#ifdef MOTION
+    $input v_clipPos, v_prevClipPos
+#endif
 
 #include "common.sh"
 
 #if defined(OUT_NORMAL) && defined(TEX)
 SAMPLER2D      (tex_base_normalmap, 4); // normal map
+#endif
+#ifdef OUT_NORMAL
+// Per part screen space reflection attributes written to the second color attachment of the prepass:
+// x = perceptual roughness, y = reflection strength (consumed by the HiZ SSR pipeline)
+uniform vec4 ssrAttributes;
 #endif
 #ifdef AT
 SAMPLER2D      (tex_base_color, 0); // base color
@@ -86,8 +97,25 @@ void main() {
       // Flip the normal to always face the viewer so that z can be reconstructed from xy
       if (N.z < 0.0)
          N = -N;
-      gl_FragColor = vec4(N.xy, 0.0, 1.0);
+      #ifdef MOTION
+         // Screen space UV displacement between the previous and the current frame camera transforms,
+         // evaluated per pixel (the interpolated clip positions are divided here)
+         vec2 motion = vec2(0.0, 0.0);
+         BRANCH if (v_prevClipPos.w > 0.0)
+         {
+            const vec2 delta = v_clipPos.xy / v_clipPos.w - v_prevClipPos.xy / v_prevClipPos.w;
+            #if TEX_V_IS_UP
+               motion = 0.5 * delta;
+            #else
+               motion = vec2(0.5 * delta.x, -0.5 * delta.y);
+            #endif
+         }
+         gl_FragData[0] = vec4(N.xy, motion);
+      #else
+         gl_FragData[0] = vec4(N.xy, 0.0, 1.0);
+      #endif
+      gl_FragData[1] = vec4(max(ssrAttributes.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
    #else
-      gl_FragColor = vec4_splat(0.0);
+      gl_FragData[0] = vec4_splat(0.0);
    #endif
 }

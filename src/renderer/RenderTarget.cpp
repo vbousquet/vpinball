@@ -103,7 +103,7 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, bgfx:
 }
 #endif
 
-RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const string& name, const int width, const int height, const colorFormat format, bool with_depth, int nMSAASamples, const char* failureMessage, RenderTarget* sharedDepth, const bool withMipmaps)
+RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const string& name, const int width, const int height, const colorFormat format, bool with_depth, int nMSAASamples, const char* failureMessage, RenderTarget* sharedDepth, const bool withMipmaps, const bool withExtraColorAttachment)
    : m_name(name)
    , m_type(type)
    , m_nLayers(type == SurfaceType::RT_DEFAULT ? 1
@@ -138,6 +138,7 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
    switch (format)
    {
    case colorFormat::RED16F: m_colorFormat = bgfx::TextureFormat::R16F; break;
+   case colorFormat::RED32F: m_colorFormat = bgfx::TextureFormat::R32F; break;
    case colorFormat::RG16F: m_colorFormat = bgfx::TextureFormat::RG16F; break;
    case colorFormat::RGB16F: m_colorFormat = bgfx::TextureFormat::RGBA16F; break;
    case colorFormat::RGBA16F: m_colorFormat = bgfx::TextureFormat::RGBA16F; break;
@@ -155,6 +156,12 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
    const bool hasMips = withMipmaps && (nMSAASamples == 1) && ((bgfx::getCaps()->formats[m_colorFormat] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN) != 0);
    m_color_tex = bgfx::createTexture2D(m_width, m_height, hasMips, m_nLayers, m_colorFormat, texFlags);
    m_color_sampler = std::make_shared<Sampler>(m_rd, name + ".Color", m_type, m_color_tex, m_colorFormat, m_width, m_height, false);
+   assert(!withExtraColorAttachment || (nMSAASamples == 1 && !hasMips)); // MRT only implemented for plain non MSAA targets
+   if (withExtraColorAttachment)
+   {
+      m_color_tex2 = bgfx::createTexture2D(m_width, m_height, false, m_nLayers, bgfx::TextureFormat::RGBA16F, texFlags);
+      m_color_sampler2 = std::make_shared<Sampler>(m_rd, name + ".Color2", m_type, m_color_tex2, bgfx::TextureFormat::RGBA16F, m_width, m_height, false);
+   }
 
    if (m_shared_depth)
    {
@@ -180,18 +187,37 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
    {
       const uint8_t colorResolve = hasMips ? BGFX_ATTACHMENT_AUTO_GEN_MIPS : BGFX_ATTACHMENT_NONE;
       bgfx::Attachment colorAttachment;
+      bgfx::Attachment colorAttachment2;
+      if (withExtraColorAttachment)
+         colorAttachment2.init(m_color_tex2, bgfx::Access::Write, 0, m_nLayers, 0, BGFX_ATTACHMENT_NONE);
       if (with_depth)
       {
          bgfx::Attachment depthAttachment;
          colorAttachment.init(m_color_tex, bgfx::Access::Write, 0, m_nLayers, 0, colorResolve);
          depthAttachment.init(m_depth_tex, bgfx::Access::Write, 0, m_nLayers, 0, BGFX_ATTACHMENT_NONE);
-         const std::array<bgfx::Attachment, 2> attachments { colorAttachment, depthAttachment };
-         m_framebuffer = bgfx::createFrameBuffer(2, attachments.data());
+         if (withExtraColorAttachment)
+         {
+            const std::array<bgfx::Attachment, 3> attachments { colorAttachment, colorAttachment2, depthAttachment };
+            m_framebuffer = bgfx::createFrameBuffer(3, attachments.data());
+         }
+         else
+         {
+            const std::array<bgfx::Attachment, 2> attachments { colorAttachment, depthAttachment };
+            m_framebuffer = bgfx::createFrameBuffer(2, attachments.data());
+         }
       }
       else
       {
          colorAttachment.init(m_color_tex, bgfx::Access::Write, 0, m_nLayers, 0, colorResolve);
-         m_framebuffer = bgfx::createFrameBuffer(1, &colorAttachment);
+         if (withExtraColorAttachment)
+         {
+            const std::array<bgfx::Attachment, 2> attachments { colorAttachment, colorAttachment2 };
+            m_framebuffer = bgfx::createFrameBuffer(2, attachments.data());
+         }
+         else
+         {
+            m_framebuffer = bgfx::createFrameBuffer(1, &colorAttachment);
+         }
       }
       if (!bgfx::isValid(m_framebuffer))
       {
@@ -208,18 +234,38 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
       for (uint16_t i = 0; i < static_cast<uint16_t>(m_nLayers); i++)
       {
          bgfx::Attachment colorAttachment;
+         bgfx::Attachment colorAttachment2;
+         const bool mrt = bgfx::isValid(m_color_tex2);
+         if (mrt)
+            colorAttachment2.init(m_color_tex2, bgfx::Access::Write, i, 1, 0, BGFX_ATTACHMENT_NONE);
          if (with_depth)
          {
             bgfx::Attachment depthAttachment;
             colorAttachment.init(m_color_tex, bgfx::Access::Write, i, 1, 0, BGFX_ATTACHMENT_NONE);
             depthAttachment.init(m_depth_tex, bgfx::Access::Write, i, 1, 0, BGFX_ATTACHMENT_NONE);
-            const std::array<bgfx::Attachment, 2> attachments { colorAttachment, depthAttachment };
-            m_framebuffer_layers[i] = bgfx::createFrameBuffer(2, attachments.data());
+            if (mrt)
+            {
+               const std::array<bgfx::Attachment, 3> attachments { colorAttachment, colorAttachment2, depthAttachment };
+               m_framebuffer_layers[i] = bgfx::createFrameBuffer(3, attachments.data());
+            }
+            else
+            {
+               const std::array<bgfx::Attachment, 2> attachments { colorAttachment, depthAttachment };
+               m_framebuffer_layers[i] = bgfx::createFrameBuffer(2, attachments.data());
+            }
          }
          else
          {
             colorAttachment.init(m_color_tex, bgfx::Access::Write, i, 1, 0, BGFX_ATTACHMENT_NONE);
-            m_framebuffer_layers[i] = bgfx::createFrameBuffer(1, &colorAttachment);
+            if (mrt)
+            {
+               const std::array<bgfx::Attachment, 2> attachments { colorAttachment, colorAttachment2 };
+               m_framebuffer_layers[i] = bgfx::createFrameBuffer(2, attachments.data());
+            }
+            else
+            {
+               m_framebuffer_layers[i] = bgfx::createFrameBuffer(1, &colorAttachment);
+            }
          }
          if (!bgfx::isValid(m_framebuffer_layers[i]))
          {
@@ -541,6 +587,11 @@ RenderTarget::~RenderTarget()
       // The color sampler does not own the texture: keep its handle in sync for released render targets
       m_color_sampler->Invalidate();
       bgfx::destroy(m_color_tex);
+   }
+   if (bgfx::isValid(m_color_tex2))
+   {
+      m_color_sampler2->Invalidate();
+      bgfx::destroy(m_color_tex2);
    }
    if (!m_shared_depth && bgfx::isValid(m_depth_tex))
    {

@@ -42,6 +42,7 @@ public:
    bool IsSeeThroughBlend() const;
    bool IsDrawCommand() const { return m_command == RC_DRAW_MESH || m_command == RC_DRAW_TRANSIENT || m_command == RC_DRAW_QUAD_PT || m_command == RC_DRAW_QUAD_PNT; }
    bool IsDrawMeshCommand() const { return m_command == RC_DRAW_MESH; }
+   bool IsDrawQuadCommand() const { return m_command == RC_DRAW_QUAD_PT || m_command == RC_DRAW_QUAD_PNT; }
    RenderState GetRenderState() const { return m_renderState; }
    ShaderState* GetShaderState() const { return m_shaderState; }
    void* GetQuadVertices() { return m_vertices; }
@@ -59,6 +60,11 @@ public:
    void SetCopy(RenderTarget* from, RenderTarget* to, bool color, bool depth,
                 const int x1 = -1, const int y1 = -1, const int w1 = -1, const int h1 = -1,
                 const int x2 = -1, const int y2 = -1, const int w2 = -1, const int h2 = -1, const int srcLayer = -1, const int dstLayer = -1);
+   #if defined(ENABLE_BGFX)
+   // Generate the mip chain of 'chainTex' from 'srcTex' (sampled for level 0, allowing depth textures), either
+   // min reduced (HiZ depth pyramid, r32f) or box filtered (color prefilter, rgba16f)
+   void SetComputeMips(bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce);
+   #endif
    void SetDrawMesh(Shader* shader, std::shared_ptr<MeshBuffer> mb, const RenderDevice::PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount, const bool isTransparent, const float depth);
 #if defined(ENABLE_BGFX)
    void SetDrawTransientMesh(Shader* shader, std::shared_ptr<UIListGeometry> geo, const RenderDevice::PrimitiveTypes type, const uint32_t startIndex,
@@ -87,6 +93,7 @@ private:
       RC_DRAW_TRANSIENT,
       RC_DRAW_QUAD_PT,
       RC_DRAW_QUAD_PNT,
+      RC_COMPUTE_MIPS, // BGFX only: generate a mip chain texture from a source texture (HiZ SSR depth/color pyramids)
    };
 
    RenderDevice* const m_rd;
@@ -114,6 +121,16 @@ private:
    vec4 m_copyDstRect;
    int m_copySrcLayer;
    int m_copyDstLayer;
+
+   #if defined(ENABLE_BGFX)
+   // For RC_COMPUTE_MIPS
+   bgfx::TextureHandle m_mipSrcTex = BGFX_INVALID_HANDLE;
+   bgfx::TextureHandle m_mipChainTex = BGFX_INVALID_HANDLE;
+   int m_mipWidth = 0;
+   int m_mipHeight = 0;
+   int m_mipLayers = 1;
+   bool m_mipMinReduce = false;
+   #endif
 
    // For RC_DRAW_QUAD_PT / RC_DRAW_QUAD_PNT
    uint8_t m_vertices[4 * sizeof(Vertex3D_NoTex2)]; 

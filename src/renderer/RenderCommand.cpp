@@ -9,6 +9,10 @@
 
 #include <iomanip>
 
+#if defined(ENABLE_BGFX)
+#include "shaders/bgfx_mipmap.h"
+#endif
+
 RenderCommand::RenderCommand(RenderDevice* rd)
    : m_rd(rd)
 {
@@ -113,6 +117,57 @@ void RenderCommand::Execute(const int nInstances, const bool log)
       #if defined(ENABLE_DX9)
       //CHECKD3D(m_rd->GetCoreDevice()->BeginScene());
       #endif
+      break;
+   }
+
+   case RC_COMPUTE_MIPS:
+   {
+   #if defined(ENABLE_BGFX)
+      // Lazily create the generation programs and uniforms (one per variant)
+      if (!bgfx::isValid(m_rd->m_rtMipInfoUniform))
+      {
+         m_rd->m_rtMipInfoUniform = bgfx::createUniform("u_mipInfo", bgfx::UniformType::Vec4);
+         m_rd->m_rtMipSamplerUniform = bgfx::createUniform("u_SourceSampler", bgfx::UniformType::Sampler);
+      }
+      const bool isR32 = m_mipMinReduce; // Min reduction chains are r32f (HiZ depth), box filtered ones rgba16f (color prefilter)
+      const bool isArray = m_mipLayers > 1;
+      const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
+      const int numMips = static_cast<int>(floor(log2((double)std::max(m_mipWidth, m_mipHeight)))) + 1;
+      for (int mip = 0; mip < numMips; mip++)
+      {
+         const bool isCopy = mip == 0;
+         // mode: 0 = copy r32f, 1 = min r32f, 2 = copy rgba16f, 3 = box rgba16f
+         const int mode = isR32 ? (isCopy ? 0 : 1) : (isCopy ? 2 : 3);
+         const int programIndex = mode * 2 + (isArray ? 1 : 0);
+         if (!bgfx::isValid(m_rd->m_rtMipPrograms[programIndex]))
+         {
+            static const bgfx::EmbeddedShader shaders[] = {
+               BGFX_EMBEDDED_SHADER(cs_rtmip_copy_r32f), BGFX_EMBEDDED_SHADER(cs_rtmip_copy_r32f_array),
+               BGFX_EMBEDDED_SHADER(cs_rtmip_min_r32f), BGFX_EMBEDDED_SHADER(cs_rtmip_min_r32f_array),
+               BGFX_EMBEDDED_SHADER(cs_rtmip_copy_rgba16f), BGFX_EMBEDDED_SHADER(cs_rtmip_copy_rgba16f_array),
+               BGFX_EMBEDDED_SHADER(cs_rtmip_box_rgba16f), BGFX_EMBEDDED_SHADER(cs_rtmip_box_rgba16f_array),
+               BGFX_EMBEDDED_SHADER_END() };
+            static const char* const names[] = {
+               "cs_rtmip_copy_r32f", "cs_rtmip_copy_r32f_array",
+               "cs_rtmip_min_r32f", "cs_rtmip_min_r32f_array",
+               "cs_rtmip_copy_rgba16f", "cs_rtmip_copy_rgba16f_array",
+               "cs_rtmip_box_rgba16f", "cs_rtmip_box_rgba16f_array" };
+            m_rd->m_rtMipPrograms[programIndex] = bgfx::createProgram(bgfx::createEmbeddedShader(shaders, renderer, names[programIndex]), true);
+         }
+         const int dstW = std::max(1, m_mipWidth >> mip);
+         const int dstH = std::max(1, m_mipHeight >> mip);
+         const int srcW = isCopy ? m_mipWidth : std::max(1, m_mipWidth >> (mip - 1));
+         const int srcH = isCopy ? m_mipHeight : std::max(1, m_mipHeight >> (mip - 1));
+         const float mipInfo[4] = { (float)srcW, (float)srcH, (float)dstW, (float)dstH };
+         bgfx::setUniform(m_rd->m_rtMipInfoUniform, mipInfo);
+         if (isCopy)
+            bgfx::setTexture(0, m_rd->m_rtMipSamplerUniform, m_mipSrcTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT);
+         else
+            bgfx::setImage(0, m_mipChainTex, mip - 1, bgfx::Access::Read, isR32 ? bgfx::TextureFormat::R32F : bgfx::TextureFormat::RGBA16F);
+         bgfx::setImage(1, m_mipChainTex, mip, bgfx::Access::Write, isR32 ? bgfx::TextureFormat::R32F : bgfx::TextureFormat::RGBA16F);
+         bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_rtMipPrograms[programIndex], (dstW + 7) / 8, (dstH + 7) / 8, m_mipLayers);
+      }
+   #endif
       break;
    }
 
@@ -406,6 +461,19 @@ void RenderCommand::SetClear(DWORD clearFlags, DWORD clearARGB)
    if (clearFlags & clearType::ZBUFFER)
       m_renderState.SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_TRUE);
 }
+
+#if defined(ENABLE_BGFX)
+void RenderCommand::SetComputeMips(bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce)
+{
+   m_command = Command::RC_COMPUTE_MIPS;
+   m_mipSrcTex = srcTex;
+   m_mipChainTex = chainTex;
+   m_mipWidth = width;
+   m_mipHeight = height;
+   m_mipLayers = nLayers;
+   m_mipMinReduce = minReduce;
+}
+#endif
 
 void RenderCommand::SetCopy(RenderTarget* from, RenderTarget* to, bool color, bool depth, const int x1, const int y1, const int w1, const int h1, const int x2, const int y2, const int w2,
    const int h2, const int srcLayer, const int dstLayer)

@@ -166,7 +166,7 @@ public:
    Vertex3Ds Unproject(const int width, const int height, const Vertex3Ds& point);
    Vertex3Ds Get3DPointFrom2D(const int width, const int height, const Vertex2D& p, float z);
    Vertex2D BackdropToClip(const Vertex2D& pos); // Maps a point in desktop backdrop coordinates (0..EDITOR_BG_WIDTH, 0..EDITOR_BG_HEIGHT) to clip space
-   void UpdateBasicShaderMatrix(const Matrix3D& objectTrafo = Matrix3D::MatrixIdentity());
+   void UpdateBasicShaderMatrix(const Matrix3D& objectTrafo = Matrix3D::MatrixIdentity(), const Matrix3D* const objectTrafoPrev = nullptr);
    void UpdateBallShaderMatrix();
    void UpdateDesktopBackdropShaderMatrix(bool basic, bool light, bool flasherDMD);
 
@@ -198,6 +198,9 @@ public:
    const RenderTarget* GetAllocatedPostProcessRenderTarget1() const { return m_pPostProcessRenderTarget1; } // nullptr until post processing uses it (and after a resize)
 
    RenderTarget* GetReflectionBufferTexture();
+#if defined(ENABLE_BGFX)
+   bool IsUsingHiZSSR() const; // True when the stochastic HiZ screen space reflection pipeline replaces the legacy additive SSR (BGFX only)
+#endif
 
    RenderTarget* GetMotionBlurBufferTexture();
 
@@ -225,6 +228,17 @@ public:
    RenderTarget* m_depthPrepassSceneRT[2] = { nullptr, nullptr };
    int m_depthPrepassSlot = 0; // Last used prepass slot, for LRU recycling when both are occupied
    RenderTarget* GetDepthPrepassRenderTarget();
+
+   // Camera transforms under which the scene was recorded for the current and the previous frame, per space
+   // reference (each has its own transform). They feed the motion vectors written by the depth prepass
+   // to its color attachment, consumed by temporal accumulation passes when the camera is dynamic (e.g. VR).
+   // The camera relative view x projection matrix and the camera world position are stored per eye.
+   Matrix3D m_curFrameCamViewProj[4][2]; // Indexed by PartGroupData::SpaceReference (clamped to 0..3), then eye
+   Matrix3D m_prevFrameCamViewProj[4][2];
+   vec4 m_curFrameCamPos[4][2];
+   vec4 m_prevFrameCamPos[4][2];
+   unsigned int m_curFrameCamViewProjMask = 0; // Space references for which a camera transform was recorded this frame
+   unsigned int m_prevFrameCamViewProjMask = 0;
 
    // Lazily created render target chain (called once targets size is known), released by destructor
    void SetupTargets(const int width, const int height, const SurfaceType rtType, const colorFormat format, const int nMSAASamples);
@@ -256,6 +270,26 @@ private:
    void SetupTonemapping(RenderTarget* renderedRT, RenderTarget* tonemapRT, bool isFullTonemap);
    RenderTarget* ApplyTonemapping(RenderTarget* renderedRT, RenderTarget* tonemapRT);
    RenderTarget* ApplyAdditiveScreenSpaceReflection(RenderTarget* renderedRT);
+#if defined(ENABLE_BGFX)
+   RenderTarget* ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT);
+   void ReleaseHiZSSRResources();
+
+   // HiZ SSR resources (lazily created at the backbuffer size, see ApplyHiZScreenSpaceReflection)
+   bgfx::TextureHandle m_ssrHiZTex = BGFX_INVALID_HANDLE; // Min reduced depth pyramid (r32f, full mip chain)
+   bgfx::TextureHandle m_ssrColorTex = BGFX_INVALID_HANDLE; // Roughness prefiltered scene color pyramid (rgba16f, full mip chain)
+   int m_ssrChainWidth = 0;
+   int m_ssrChainHeight = 0;
+   int m_ssrChainLayers = 0;
+   std::shared_ptr<Sampler> m_ssrHiZSampler; // Non owning sampler wrapper around m_ssrHiZTex
+   std::shared_ptr<Sampler> m_ssrColorSampler; // Non owning sampler wrapper around m_ssrColorTex
+   RenderTarget* m_ssrTraceRT = nullptr; // Half resolution stochastic march output (premultiplied radiance + confidence)
+   RenderTarget* m_ssrAccumRT[2] = { nullptr, nullptr }; // Half resolution temporal accumulation ping pong (attachment 0 = premult radiance, 1 = age)
+   RenderTarget* m_ssrDenoiseRT = nullptr; // Spatially denoised half resolution march (premultiplied)
+   int m_ssrAccumWrite = 0; // Ping pong slot written this frame
+   int m_ssrAccumFrames = 0; // Frames accumulated since the accumulation chain was (re)created (convergence tracking)
+   mutable uint32_t m_hiZSSRCheckFrame = 0xFFFFFFFF; // Frame index of the last IsUsingHiZSSR evaluation
+   mutable bool m_hiZSSRCheckResult = false;
+#endif
    RenderTarget* ApplyBallMotionBlur(RenderTarget* beforeTonemapRT, RenderTarget* afterTonemapRT);
    RenderTarget* ApplyPostProcessedAntialiasing(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);
    RenderTarget* ApplySharpening(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);

@@ -148,6 +148,11 @@ enum class ShaderTechnique : unsigned int
 
    SHADER_TECHNIQUE(basic_DMD),
    SHADER_TECHNIQUE(basic_DMD_world),
+   // Depth prepass variants that additionally write the camera/object motion vectors to the 2 free channels of the
+   // color attachment (BGFX only: consumed by temporal accumulation passes, e.g. AO or SSR, under a dynamic camera)
+   SHADER_TECHNIQUE(basic_depth_n_mv),
+   SHADER_TECHNIQUE(basic_depth_at_n_mv),
+   SHADER_TECHNIQUE(ball_depth_n_mv),
 
    SHADER_TECHNIQUE(display_DMD),
    SHADER_TECHNIQUE(display_DMD_world),
@@ -223,6 +228,7 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(fb_AO), // Display debug AO
    SHADER_TECHNIQUE(fb_prepass_depth), // Display debug depth prepass depth attachment
    SHADER_TECHNIQUE(fb_prepass_normal), // Display debug depth prepass shaded normals
+   SHADER_TECHNIQUE(fb_prepass_motion), // Display debug depth prepass motion vectors
    SHADER_TECHNIQUE(fb_AO_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_AO_no_filter_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_motionblur),
@@ -230,6 +236,10 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(fb_mirror),
    SHADER_TECHNIQUE(fb_copy),
    SHADER_TECHNIQUE(SSReflection),
+   SHADER_TECHNIQUE(fb_ssr_hiz_trace),
+   SHADER_TECHNIQUE(fb_ssr_hiz_denoise),
+   SHADER_TECHNIQUE(fb_ssr_hiz_temporal),
+   SHADER_TECHNIQUE(fb_ssr_hiz_resolve),
 #ifdef ENABLE_BGFX
    SHADER_TECHNIQUE(fb_copy_depth),
    SHADER_TECHNIQUE(fb_output_encode), // Convert to the colorspace of a HDR output (HDR10 PQ or scRGB)
@@ -317,6 +327,10 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float3x4, matWorldViewInverseTranspose, 2), // DX9 & BGFX only, +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4x4, matRotViewProj, 2), // BGFX only, view rotation x proj (camera-relative path), +1 for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4v, cameraPosWorld, 2), // BGFX only, camera world position (camera-relative path), +1 for stereo
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, matRotViewProjPrev, 2), // BGFX only, previous frame view rotation x proj (depth prepass motion vectors), +1 for stereo
+   SHADER_UNIFORM(ShaderUniformType::Float4v, cameraPosWorldPrev, 2), // BGFX only, previous frame camera world position (depth prepass motion vectors), +1 for stereo
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, matWorldPrev, 1), // BGFX only, previous frame object transform (depth prepass motion vectors)
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, orientationPrev, 1), // BGFX only, previous frame ball orientation (depth prepass motion vectors)
    SHADER_UNIFORM(ShaderUniformType::Float4, lightCenter_doShadow, 1), // Basic & Flasher (for ball shadows)
    SHADER_UNIFORM(ShaderUniformType::Float, lightRadius, 1), // Lights & lightmaps (for ball shadows)
    SHADER_UNIFORM(ShaderUniformType::Float4v, balls, 16), // Basic & Flasher (for ball shadows)
@@ -423,6 +437,10 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, spline1, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, spline2, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, SSR_bumpHeight_fresnelRefl_scale_FS, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrHizParams, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrHizScreen, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
    SHADER_UNIFORM(ShaderUniformType::Float2, AO_scale_timeblur, 1),
    SHADER_SAMPLER(tex_fb_unfiltered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Framebuffer (unfiltered)
    SHADER_SAMPLER(tex_fb_filtered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Framebuffer (filtered)
@@ -432,6 +450,12 @@ enum class ShaderUniform : unsigned int
    SHADER_SAMPLER(tex_depth, 4, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Depth
    SHADER_SAMPLER(tex_ao_dither, 5, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_NONE), // AO dither
    SHADER_SAMPLER(tex_normals, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Shaded normals from the depth prepass
+   SHADER_SAMPLER(tex_ssr_attrib, 11, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR attributes from the depth prepass (roughness, strength)
+   SHADER_SAMPLER(tex_ssr_hiz, 12, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // HiZ min depth pyramid
+   SHADER_SAMPLER(tex_ssr_color, 13, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Roughness prefiltered color pyramid
+   SHADER_SAMPLER(tex_ssr_history, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR temporal accumulation history
+   SHADER_SAMPLER(tex_ssr_history_data, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR temporal accumulation age data
+   SHADER_SAMPLER(tex_ssr_accum, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR accumulated reflection (same slot as history, read in the resolve pass)
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
@@ -498,7 +522,7 @@ public:
    static Shader* GetCurrentShader();
    static string GetTechniqueName(ShaderTechnique technique);
    // Selects the depth prepass variant of a (basic or ball shader) material technique
-   static ShaderTechnique GetDepthPrepassTechnique(const ShaderTechnique technique, const bool withNormals);
+   static ShaderTechnique GetDepthPrepassTechnique(const ShaderTechnique technique, const bool withNormals, const bool withMotion = false);
    // Disables the normal mapping flag of a depth prepass state whose source is not a material technique (unshaded, decals, ... holding a stale flag). No-op on DX9 which bakes it in the technique.
    static void DisableDepthPrepassNormalMapping(ShaderState* const state);
    void SetTechnique(const ShaderTechnique technique);

@@ -2667,6 +2667,10 @@ RenderDevice::~RenderDevice()
       m_uiShader = nullptr;
       delete m_basicShader;
       m_basicShader = nullptr;
+#if defined(ENABLE_BGFX)
+      delete m_mipGenTarget;
+      m_mipGenTarget = nullptr;
+#endif
       delete m_DMDShader;
       m_DMDShader = nullptr;
       delete m_FBShader;
@@ -3961,6 +3965,25 @@ void RenderDevice::BlitRenderTarget(RenderTarget* source, RenderTarget* destinat
    m_currentPass->Submit(cmd);
 }
 
+#if defined(ENABLE_BGFX)
+void RenderDevice::GenerateMipChain(RenderTarget* dependencyRT, bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce, const string& name)
+{
+   // The generation is a compute workload performing no draw: it is still recorded in a dedicated pass so that it
+   // executes in its own view, after the writes to the source (BGFX reorders blit/compute/draw inside a single view).
+   // It targets a tiny dummy render target: targeting the source would bind its framebuffer while the compute copy
+   // samples its texture, an input/output feedback loop
+   if (m_mipGenTarget == nullptr)
+      m_mipGenTarget = new RenderTarget(this, SurfaceType::RT_DEFAULT, "MipGenTarget"s, 8, 8, colorFormat::RGBA8, false, 1, "Unable to create the mip generation target");
+   SetRenderTarget(name, m_mipGenTarget, true, true);
+   AddRenderTargetDependency(dependencyRT, true);
+   RenderCommand* cmd = m_renderFrame->NewCommand();
+   cmd->SetComputeMips(srcTex, chainTex, width, height, nLayers, minReduce);
+   cmd->m_dependency = m_nextRenderCommandDependency;
+   m_nextRenderCommandDependency = nullptr;
+   m_currentPass->Submit(cmd);
+}
+#endif
+
 void RenderDevice::DrawTexturedQuad(Shader* shader, const Vertex3D_TexelOnly* vertices, const bool isTransparent, const float depth)
 {
    assert(shader == m_FBShader || shader == m_stereoShader); // FrameBuffer/Stereo shaders are the only ones using Position/Texture vertex format
@@ -4032,7 +4055,7 @@ void RenderDevice::DrawMesh(Shader* shader, const bool isTranparentPass, const V
       if (cmd->IsSeeThroughBlend())
          return;
       const ShaderTechnique tech = cmd->GetShaderState()->GetTechnique();
-      const ShaderTechnique depthTech = Shader::GetDepthPrepassTechnique(tech, m_depthPrepassNormals);
+      const ShaderTechnique depthTech = Shader::GetDepthPrepassTechnique(tech, m_depthPrepassNormals, m_depthPrepassMotion);
       cmd->GetShaderState()->SetTechnique(depthTech);
       if (m_depthPrepassNormals)
       {

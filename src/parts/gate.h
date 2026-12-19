@@ -149,6 +149,8 @@ private:
    // The wire/plate mesh and surface height of the render setup: the render keeps the mesh its buffers hold, even if a
    // script changes the type afterward (the physics also keeps the type of its own setup)
    WireMesh m_renderWire = GetWireMesh(GateWireW);
+   PrevFrameValue<Matrix3D> m_prevMatTrafo; // Previous frame wire transform, for the depth prepass motion vectors
+
    float m_baseHeight = 0.f;
 
    // IGate
