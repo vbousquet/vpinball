@@ -29,8 +29,41 @@ SAMPLER2DSTEREO(tex_normals,    6);  // Depth prepass color attachment: xy = sha
 SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
 SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
 SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
+SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
+
+uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
+#ifdef STEREO
+   uniform mat4 u_pprMatViewInv[2];
+   #define mPprViewInv u_pprMatViewInv[int(round(v_eye))]
+#else
+   uniform mat4 u_pprMatViewInv;
+   #define mPprViewInv u_pprMatViewInv
+#endif
 
 #include "ssr_hiz_common.sh"
+
+// Identify the exact planar reflector a pixel's surface belongs to, if any: the playfield plane
+// (z = 0) or one of the 3 side walls rising from the playfield to the glass (x = 0, x = table width,
+// y = 0). The surface must lie close to the plane, mostly aligned with it, and inside its rectangle.
+// Returns the plane index (0 = playfield, 1 = left, 2 = right, 3 = far wall) or -1.
+int pprReflectorPlane(const vec3 posW, const vec3 normalW)
+{
+   const float tableW = u_pprParams.x;
+   const float tableH = u_pprParams.y;
+   const float distTol = u_pprParams.z;
+   const float glassH = u_pprParams.w;
+   const float cosTol = 0.9; // The planar mirror is exact only for surfaces parallel to the plane
+   if ((normalW.z > cosTol) && (abs(posW.z) < distTol) && (posW.x >= 0.0) && (posW.x <= tableW) && (posW.y >= 0.0) && (posW.y <= tableH))
+      return 0;
+   if ((normalW.x > cosTol) && (abs(posW.x) < distTol) && (posW.y >= 0.0) && (posW.y <= tableH) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 1;
+   if ((normalW.x < -cosTol) && (abs(posW.x - tableW) < distTol) && (posW.y >= 0.0) && (posW.y <= tableH) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 2;
+   if ((normalW.y > cosTol) && (abs(posW.y) < distTol) && (posW.x >= 0.0) && (posW.x <= tableW) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 3;
+   return -1;
+}
+
 
 void main()
 {
@@ -77,6 +110,43 @@ void main()
    // continuous visibility below (smooth validation, fallback radiance instead of black misses) that
    // makes it viable, following the industry standard screen space cone tracing model.
    const float clampedRoughness = max(roughness, 0.12);
+
+   // Exact planar reflections (pixel-projected): when the receiver surface lies on one of the 4 planar
+   // reflectors of the playfield (the playfield plane itself or one of the 3 side walls rising to the
+   // glass), the mirrored scene pixels scattered by the compute passes give the exact reflected content,
+   // free of any marching artifact. The entry table indexed by the plane/eye region at this pixel holds
+   // the source pixel winning the depth competition, or 0 where no mirrored content landed (holes larger
+   // than the dilation, or content outside of the frame): those fall through to the HiZ march below.
+   {
+      const vec3 posW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
+      const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
+      const int pprPlane = pprReflectorPlane(posW, normalW);
+      if (pprPlane >= 0)
+      {
+         const vec2 halfSize = u_ssrHizScreen.zw;
+         const int eye = int(round(v_eye));
+         const ivec2 halfPixel = ivec2(u * halfSize);
+         const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(halfSize.x), (pprPlane >> 1) * int(halfSize.y) + eye * 2 * int(halfSize.y));
+         const vec2 packedSize = vec2(2.0 * halfSize.x, 2.0 * halfSize.y * N_EYES);
+         const vec2 pprUv = (vec2(regionOrigin + halfPixel) + vec2(0.5, 0.5)) / packedSize;
+         const float payload = texNoLod(tex_ssr_ppr, pprUv).x;
+         if (payload > 0.5)
+         {
+            // Decode the source pixel and read the prefiltered color pyramid at the lobe footprint,
+            // the same roughness aware blur as the marched reflections
+            const int idx = int(payload + 0.5) - 1;
+            const ivec2 srcPx = ivec2(idx % int(halfSize.x), idx / int(halfSize.x));
+            const vec2 srcUv = (vec2(srcPx * 2) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
+            const float projScalePpr = 0.5 * u_ssrHizScreen.y * mProj[1][1];
+            const float aperturePpr = 2.0 * clampedRoughness * clampedRoughness;
+            const float footprintPpr = max(aperturePpr * projScalePpr, 1.0);
+            const float colorLodPpr = clamp(log2(footprintPpr), 0.0, u_ssrHizParams.w);
+            gl_FragColor = vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
+            return;
+         }
+      }
+   }
+
    // No backface exclusion: the decoded normal is oriented toward the viewer above, so the reflection
    // direction always points into the visible half space (dot(R, N) == dot(V, N) > 0 by construction)
    const vec3 R = reflect(-V, N);

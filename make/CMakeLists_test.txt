@@ -100,6 +100,7 @@ set(VPX_TEST_SOURCES
    tests/render/test-ball-lights-render.cpp
    tests/render/test-envmap-render.cpp
    tests/render/test-mirror-render.cpp
+   tests/render/test-ppr-render.cpp
    tests/render/test-multiview-render.cpp
    tests/render/test-normalmap-render.cpp
    tests/render/test-renderframe.cpp

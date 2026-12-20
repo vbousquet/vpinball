@@ -171,6 +171,79 @@ void RenderCommand::Execute(const int nInstances, const bool log)
       break;
    }
 
+   case RC_COMPUTE_PPR:
+   {
+#if defined(ENABLE_BGFX)
+      // Lazily create the programs and uniforms (one per variant: clear/scatter1/scatter2/fill x single/array)
+      if (!bgfx::isValid(m_rd->m_pprRegionUniform))
+      {
+         m_rd->m_pprRegionUniform = bgfx::createUniform("u_pprRegion", bgfx::UniformType::Vec4);
+         m_rd->m_pprGeomUniform = bgfx::createUniform("u_pprGeom", bgfx::UniformType::Vec4);
+         m_rd->m_pprMatViewUniform = bgfx::createUniform("u_matView", bgfx::UniformType::Mat4, 2);
+         m_rd->m_pprMatViewInvUniform = bgfx::createUniform("u_matViewInv", bgfx::UniformType::Mat4, 2);
+         m_rd->m_pprMatProjUniform = bgfx::createUniform("u_matProj", bgfx::UniformType::Mat4, 2);
+         m_rd->m_pprMatProjInvUniform = bgfx::createUniform("u_matProjInv", bgfx::UniformType::Mat4, 2);
+         m_rd->m_pprDepthSamplerUniform = bgfx::createUniform("u_DepthSampler", bgfx::UniformType::Sampler);
+      }
+      const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
+      const bool isArray = m_pprEyes > 1;
+      static const bgfx::EmbeddedShader shaders[] = { BGFX_EMBEDDED_SHADER(cs_ppr_clear), BGFX_EMBEDDED_SHADER(cs_ppr_clear_array), BGFX_EMBEDDED_SHADER(cs_ppr_scatter1),
+         BGFX_EMBEDDED_SHADER(cs_ppr_scatter1_array), BGFX_EMBEDDED_SHADER(cs_ppr_scatter2), BGFX_EMBEDDED_SHADER(cs_ppr_scatter2_array), BGFX_EMBEDDED_SHADER(cs_ppr_fill),
+         BGFX_EMBEDDED_SHADER(cs_ppr_fill_array), BGFX_EMBEDDED_SHADER_END() };
+      static const char* const names[]
+         = { "cs_ppr_clear", "cs_ppr_clear_array", "cs_ppr_scatter1", "cs_ppr_scatter1_array", "cs_ppr_scatter2", "cs_ppr_scatter2_array", "cs_ppr_fill", "cs_ppr_fill_array" };
+      for (int i = 0; i < 8; i++)
+         if (!bgfx::isValid(m_rd->m_pprPrograms[i]))
+            m_rd->m_pprPrograms[i] = bgfx::createProgram(bgfx::createEmbeddedShader(shaders, renderer, names[i]), true);
+
+      const int halfW = std::max(1, m_pprFullWidth / 2);
+      const int halfH = std::max(1, m_pprFullHeight / 2);
+      const int packW = 2 * halfW;
+      const int packH = 2 * halfH * m_pprEyes;
+      for (int variant = 0; variant < 4; variant++)
+      {
+         const int programIndex = variant * 2 + (isArray ? 1 : 0);
+         // bgfx discards the bindings and uniform captures after each dispatch (BGFX_DISCARD_ALL default):
+         // the uniforms and the depth texture must be set again for every single variant dispatch
+         const float region[4] = { (float)halfW, (float)halfH, (float)m_pprFullWidth, (float)m_pprFullHeight };
+         bgfx::setUniform(m_rd->m_pprRegionUniform, region);
+         const float geom[4] = { m_pprTableWidth, m_pprTableHeight, 2.0f /* reflector surface self exclusion distance */, (float)m_pprEyes };
+         bgfx::setUniform(m_rd->m_pprGeomUniform, geom);
+         bgfx::setUniform(m_rd->m_pprMatViewUniform, &m_pprMat[0], 2);
+         bgfx::setUniform(m_rd->m_pprMatViewInvUniform, &m_pprMat[2], 2);
+         bgfx::setUniform(m_rd->m_pprMatProjUniform, &m_pprMat[4], 2);
+         bgfx::setUniform(m_rd->m_pprMatProjInvUniform, &m_pprMat[6], 2);
+         bgfx::setTexture(
+            3, m_rd->m_pprDepthSamplerUniform, m_pprDepthTex, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT);
+         // Bind the images each variant accesses (matching the variant roles in cs_ppr.sc)
+         switch (variant)
+         {
+         case 0: // clear: write depth competition and payload tables
+            bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32U);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            break;
+         case 1: // scatter1: atomic min depth competition
+            bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
+            break;
+         case 2: // scatter2: read the competition result, write the payload
+            bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            break;
+         default: // fill: dilate the payload
+            bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32F);
+            bgfx::setImage(2, m_pprPayloadOutTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            break;
+         }
+         if (variant == 0 || variant == 3)
+            bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_pprPrograms[programIndex], (packW + 7) / 8, (packH + 7) / 8, 1);
+         else
+            bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_pprPrograms[programIndex], (halfW + 7) / 8, (halfH + 7) / 8, m_pprEyes);
+      }
+#endif
+      break;
+   }
+
    case RC_DRAW_QUAD_PT:
    case RC_DRAW_QUAD_PNT:
    case RC_DRAW_MESH:
@@ -472,6 +545,23 @@ void RenderCommand::SetComputeMips(bgfx::TextureHandle srcTex, bgfx::TextureHand
    m_mipHeight = height;
    m_mipLayers = nLayers;
    m_mipMinReduce = minReduce;
+}
+
+void RenderCommand::SetComputePPR(bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex, const int fullWidth,
+   const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData)
+{
+   m_command = Command::RC_COMPUTE_PPR;
+   m_pprDepthTex = depthTex;
+   m_pprDepthCompTex = depthCompTex;
+   m_pprPayloadInTex = payloadInTex;
+   m_pprPayloadOutTex = payloadOutTex;
+   m_pprFullWidth = fullWidth;
+   m_pprFullHeight = fullHeight;
+   m_pprEyes = nEyes;
+   m_pprTableWidth = tableWidth;
+   m_pprTableHeight = tableHeight;
+   for (int i = 0; i < 8; i++)
+      m_pprMat[i] = matData[i];
 }
 #endif
 

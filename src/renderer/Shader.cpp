@@ -444,6 +444,8 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrHizParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrHizScreen, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_pprParams, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
    SHADER_UNIFORM(ShaderUniformType::Float2, AO_scale_timeblur, 1),
    SHADER_SAMPLER(tex_fb_unfiltered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Framebuffer (unfiltered)
@@ -460,6 +462,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_SAMPLER(tex_ssr_history, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // SSR temporal accumulation history (bilinear: the reprojection is subpixel, nearest neightbor would judder in motion)
    SHADER_SAMPLER(tex_ssr_history_data, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR temporal accumulation age data
    SHADER_SAMPLER(tex_ssr_accum, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR accumulated reflection (same slot as history, read in the resolve pass)
+   SHADER_SAMPLER(tex_ssr_ppr, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Pixel-projected reflection payload tables (same slot as history data, not bound in the same passes)
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
@@ -558,6 +561,7 @@ Shader::Shader(RenderDevice* renderDevice, const ShaderId id, const bool isStere
    updateCount(ShaderUniform::matWorldViewInverseTranspose, nEyes);
    updateCount(ShaderUniform::matProj, nEyes);
    updateCount(ShaderUniform::matProjInv, nEyes);
+   updateCount(ShaderUniform::u_pprMatViewInv, nEyes);
    updateCount(ShaderUniform::matPrevViewProj, nEyes);
    updateCount(ShaderUniform::ballViewToObj, nEyes);
    updateCount(ShaderUniform::matWorldViewProj, nEyes);

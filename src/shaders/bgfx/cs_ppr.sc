@@ -1,0 +1,215 @@
+// license:GPLv3+
+
+// Pixel-projected reflections (PPR, after Cichocki's "Optimized Pixel-Projected Reflections for
+// Planar Reflectors") for the 4 exact planar reflectors of a pinball table: the playfield plane
+// and the 3 side walls (left/right/far end) rising from the playfield to the glass. Instead of ray
+// marching, the scene pixels of the depth prepass are mirrored across each reflector plane and
+// scattered into the screen space of the main view: at the screen position where a mirrored pixel
+// lands, it is exactly the reflected content a reflector surface at that pixel would show. Competing
+// pixels are resolved by a z test (atomic min on the projected depth), holes are dilated, and the
+// reflection gather in the HiZ SSR trace pass reads the winning source pixel of the entry table.
+//
+// The entry tables pack the 4 planes x eyes in a non array texture (portability of atomics, which
+// image arrays do not guarantee across backends): plane regions in a 2x2 grid, eyes stacked vertically.
+//   region(plane, eye) origin = ((plane & 1) * regionW, (plane >> 1) * regionH + eye * 2 * regionH)
+//
+// Variants:
+// - CLEAR: reset the depth competition table (and the payload table) before scattering
+// - SCATTER1: project mirrored pixels, atomic min competition on the projected depth
+// - SCATTER2: project again, write the source pixel payload where the competition was won
+// - FILL: dilate the payload into small holes (magnification of the mirror warp leaves 1-2px holes)
+//
+// u_pprRegion = xy: region size (half resolution), zw: full resolution size (depth prepass)
+// u_pprGeom = xy: table width/height (world units), z: plane self exclusion distance, w: eye count
+
+#include "bgfx_compute.sh"
+
+#if BGFX_SHADER_LANGUAGE_GLSL || BGFX_SHADER_LANGUAGE_ESSL
+   #define ATOMIC_MIN_IMAGE(img, pos, val) imageAtomicMin(img, pos, val)
+   #define LOADPIXEL_r32ui(img, pos) imageLoad(img, pos).x
+   #define STOREPIXEL_r32ui(img, pos, val) imageStore(img, pos, uvec4(val, 0u, 0u, 0u))
+#else
+   #define ATOMIC_MIN_IMAGE(img, pos, val) InterlockedMin(img[pos], val)
+   #define LOADPIXEL_r32ui(img, pos) img[pos].x
+   #define STOREPIXEL_r32ui(img, pos, val) img[pos] = uint4(val, 0u, 0u, 0u)
+#endif
+
+UIMAGE2D_RW(u_pprDepth, r32ui, 0);    // Depth competition table (z' bits, atomic min)
+IMAGE2D_RW(u_pprPayloadIn, r32f, 1);  // Payload table, input of the fill pass / output of the scatter
+IMAGE2D_WO(u_pprPayloadOut, r32f, 2); // Payload table, output of the fill pass
+
+uniform vec4 u_pprRegion; // xy = region size, zw = full resolution size
+uniform vec4 u_pprGeom;   // xy = table width/height, z = plane self exclusion distance, w = eye count
+uniform mat4 u_matView[2];
+uniform mat4 u_matViewInv[2];
+uniform mat4 u_matProj[2];
+uniform mat4 u_matProjInv[2];
+
+#ifdef ARRAY
+   SAMPLER2DARRAY(u_DepthSampler, 3);
+   #define DEPTH_FETCH(px, eye) texelFetch(u_DepthSampler, ivec3(px, eye), 0).x
+#else
+   SAMPLER2D(u_DepthSampler, 3);
+   #define DEPTH_FETCH(px, eye) texelFetch(u_DepthSampler, px, 0).x
+#endif
+
+#if defined(TARGET_glsl) || defined(TARGET_essl)
+   #define TEX_V_IS_UP 1
+#else
+   #define TEX_V_IS_UP 0
+#endif
+
+// View space reconstruction/projection, same conventions as ssr_hiz_common.sh (flipped projection,
+// uv with y down as in the textures, depth buffer z)
+vec3 pprDepthToViewPos(const vec2 u, const float d, const int eye)
+{
+   #if TEX_V_IS_UP
+      const vec4 clip = vec4(u.x * 2.0 - 1.0, u.y * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+   #else
+      const vec4 clip = vec4(u.x * 2.0 - 1.0, 1.0 - u.y * 2.0, d, 1.0);
+   #endif
+   const vec4 p = mul(u_matProjInv[eye], clip);
+   return p.xyz / p.w;
+}
+
+vec3 pprViewToUvZ(const vec3 pos, const int eye)
+{
+   const vec4 clip = mul(u_matProj[eye], vec4(pos, 1.0));
+   const vec3 ndc = clip.xyz / clip.w;
+   #if TEX_V_IS_UP
+      return vec3(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5, ndc.z * 0.5 + 0.5);
+   #else
+      return vec3(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+   #endif
+}
+
+// Mirror a world position across one of the 4 reflector planes (axis aligned in table/world space):
+// 0 = playfield (z = 0), 1 = left wall (x = 0), 2 = right wall (x = tableW), 3 = far wall (y = 0)
+vec3 pprMirror(const vec3 p, const int plane)
+{
+   if (plane == 0)
+      return vec3(p.x, p.y, -p.z);
+   else if (plane == 1)
+      return vec3(-p.x, p.y, p.z);
+   else if (plane == 2)
+      return vec3(2.0 * u_pprGeom.x - p.x, p.y, p.z);
+   else
+      return vec3(p.x, -p.y, p.z);
+}
+
+// Signed distance of a world position to the reflector plane, positive on the interior side (the side
+// the camera looks at): the mirror reflection only makes sense for interior content, exterior pixels
+// (behind the walls, under the playfield) must not scatter. Also used to exclude the reflector surface
+// itself from its own scattering (its mirror image is itself and would degenerately win every competition)
+float pprPlaneDist(const vec3 p, const int plane)
+{
+   if (plane == 0)
+      return p.z;
+   else if (plane == 1)
+      return p.x;
+   else if (plane == 2)
+      return u_pprGeom.x - p.x;
+   else
+      return p.y;
+}
+
+// Project the mirrored image of the source pixel for the given plane/eye. Returns the target pixel
+// inside the packed entry table in xy, the depth competition key in w (0 on rejection).
+vec4 pprScatterTarget(const vec3 posW, const int plane, const int eye)
+{
+   const vec2 regionSize = u_pprRegion.xy;
+   if (pprPlaneDist(posW, plane) < u_pprGeom.z) // Reflector surface itself / exterior: degenerate mirror
+      return vec4(0.0, 0.0, 0.0, 0.0);
+   const vec3 mirW = pprMirror(posW, plane);
+   const vec3 mirV = mul(u_matView[eye], vec4(mirW, 1.0)).xyz;
+   const vec3 uvz = pprViewToUvZ(mirV, eye);
+   if ((uvz.x < 0.0) || (uvz.x >= 1.0) || (uvz.y < 0.0) || (uvz.y >= 1.0) || (uvz.z <= 0.0) || (uvz.z >= 1.0))
+      return vec4(0.0, 0.0, 0.0, 0.0);
+   const ivec2 regionOrigin = ivec2((plane & 1) * int(regionSize.x), (plane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
+   const ivec2 target = regionOrigin + ivec2(uvz.xy * regionSize);
+   return vec4(vec2(target) + vec2(0.5, 0.5), 0.0, uvz.z);
+}
+
+NUM_THREADS(8, 8, 1)
+void main() {
+#if defined(CLEAR)
+   const ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+   const ivec2 size = ivec2(u_pprRegion.xy) * ivec2(2, 2 * int(u_pprGeom.w));
+   if (any(greaterThanEqual(pos, size)))
+      return;
+   STOREPIXEL_r32ui(u_pprDepth, pos, 0xFFFFFFFFu);
+   imageStore(u_pprPayloadIn, pos, vec4(0.0, 0.0, 0.0, 0.0));
+
+#elif defined(SCATTER1) || defined(SCATTER2)
+   // The z dispatch slice is the eye index only: the 4 reflector planes are looped inside the shader,
+   // sharing the depth fetch and the view/world space reconstruction (and avoiding z heavy dispatches,
+   // less efficient/portable). Each plane competition remains independent thanks to the packed regions.
+   const ivec2 srcPixel = ivec2(gl_GlobalInvocationID.xy);
+   const int eye = int(gl_GlobalInvocationID.z);
+   if (any(greaterThanEqual(srcPixel, ivec2(u_pprRegion.xy))))
+      return;
+   const ivec2 fullPx = srcPixel * 2; // The depth prepass is full resolution, the scatter grid half
+   const vec2 uv = (vec2(fullPx) + 0.5) / u_pprRegion.zw; // uv matching the sampled depth texel
+   const float depth = DEPTH_FETCH(fullPx, eye);
+   if ((depth == 1.0) || (depth == 0.0)) // Sky or ancillary window: no positional content to mirror
+      return;
+   const vec3 posV = pprDepthToViewPos(uv, depth, eye);
+   const vec3 posW = mul(u_matViewInv[eye], vec4(posV, 1.0)).xyz;
+   for (int plane = 0; plane < 4; plane++)
+   {
+      const vec4 target = pprScatterTarget(posW, plane, eye);
+      if (target.w == 0.0)
+         continue;
+      const ivec2 tp = ivec2(target.xy);
+#if defined(SCATTER1)
+      ATOMIC_MIN_IMAGE(u_pprDepth, tp, floatBitsToUint(target.w));
+#else
+      // Write the payload where this pixel won the competition: exact bit equality, the projection
+      // being the same deterministic computation in both passes. Two winners with the exact same depth
+      // both write (benign last writer wins).
+      if (LOADPIXEL_r32ui(u_pprDepth, tp) == floatBitsToUint(target.w))
+      {
+         const uint payload = uint(srcPixel.y * int(u_pprRegion.x) + srcPixel.x) + 1u; // 0 = empty
+         imageStore(u_pprPayloadIn, tp, vec4(float(payload), 0.0, 0.0, 0.0));
+      }
+#endif
+   }
+
+#elif defined(FILL)
+   // Dilate valid payloads into small holes: for an empty pixel, copy the payload of the nearest
+   // valid neighbor inside a 5x5 window clamped to its plane/eye region (magnification holes are
+   // 1-2 px). Valid pixels copy through. Larger empty areas stay empty and fall back to the HiZ
+   // march in the gather.
+   const ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+   const ivec2 regionSize = ivec2(u_pprRegion.xy);
+   const int nEyes = int(u_pprGeom.w);
+   const ivec2 size = regionSize * ivec2(2, 2 * nEyes);
+   if (any(greaterThanEqual(pos, size)))
+      return;
+   const float center = imageLoad(u_pprPayloadIn, pos).x;
+   if (center != 0.0)
+   {
+      imageStore(u_pprPayloadOut, pos, vec4(center, 0.0, 0.0, 0.0));
+      return;
+   }
+   // Region bounds for this pixel (the dilation must not bleed across planes/eyes)
+   const ivec2 regionOrigin = ivec2((pos.x / regionSize.x) * regionSize.x, (pos.y / regionSize.y) * regionSize.y);
+   const ivec2 rmin = regionOrigin;
+   const ivec2 rmax = regionOrigin + regionSize - 1;
+   float best = 0.0;
+   int bestDist = 2147483647;
+   for (int dy = -2; dy <= 2; dy++)
+      for (int dx = -2; dx <= 2; dx++)
+      {
+         const ivec2 np = clamp(pos + ivec2(dx, dy), rmin, rmax);
+         const float v = imageLoad(u_pprPayloadIn, np).x;
+         const int dist = abs(dx) + abs(dy);
+         if ((v != 0.0) && (dist < bestDist))
+         {
+            best = v;
+            bestDist = dist;
+         }
+      }
+   imageStore(u_pprPayloadOut, pos, vec4(best, 0.0, 0.0, 0.0));
+#endif
+}

@@ -3982,6 +3982,22 @@ void RenderDevice::GenerateMipChain(RenderTarget* dependencyRT, bgfx::TextureHan
    m_nextRenderCommandDependency = nullptr;
    m_currentPass->Submit(cmd);
 }
+
+void RenderDevice::ComputePPR(RenderTarget* dependencyRT, bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex,
+   const int fullWidth, const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const string& name)
+{
+   // Same recording pattern as the mip chain generation: a compute workload in a dedicated pass targeting the tiny
+   // dummy render target, ordered through the render target dependency machinery
+   if (m_mipGenTarget == nullptr)
+      m_mipGenTarget = new RenderTarget(this, SurfaceType::RT_DEFAULT, "MipGenTarget"s, 8, 8, colorFormat::RGBA8, false, 1, "Unable to create the mip generation target");
+   SetRenderTarget(name, m_mipGenTarget, true, true);
+   AddRenderTargetDependency(dependencyRT, true);
+   RenderCommand* cmd = m_renderFrame->NewCommand();
+   cmd->SetComputePPR(depthTex, depthCompTex, payloadInTex, payloadOutTex, fullWidth, fullHeight, nEyes, tableWidth, tableHeight, matData);
+   cmd->m_dependency = m_nextRenderCommandDependency;
+   m_nextRenderCommandDependency = nullptr;
+   m_currentPass->Submit(cmd);
+}
 #endif
 
 void RenderDevice::DrawTexturedQuad(Shader* shader, const Vertex3D_TexelOnly* vertices, const bool isTransparent, const float depth)

@@ -1588,6 +1588,19 @@ void RenderView::ReleaseHiZSSRResources()
    m_ssrAccumRT[0] = nullptr;
    delete m_ssrAccumRT[1];
    m_ssrAccumRT[1] = nullptr;
+   if (bgfx::isValid(m_pprDepthCompTex))
+   {
+      bgfx::destroy(m_pprDepthCompTex);
+      m_pprDepthCompTex = BGFX_INVALID_HANDLE;
+   }
+   for (int i = 0; i < 2; i++)
+      if (bgfx::isValid(m_pprPayloadTex[i]))
+      {
+         if (i == 1)
+            m_pprPayloadSampler->Invalidate();
+         bgfx::destroy(m_pprPayloadTex[i]);
+         m_pprPayloadTex[i] = BGFX_INVALID_HANDLE;
+      }
    m_ssrChainWidth = m_ssrChainHeight = m_ssrChainLayers = 0;
    m_ssrAccumWrite = 0;
    m_ssrAccumFrames = 0;
@@ -1636,6 +1649,18 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
          rd->SetRenderTarget("SSR History Clear"s, m_ssrAccumRT[i], false, true);
          rd->Clear(clearType::TARGET, 0);
       }
+      // Pixel-projected reflection entry tables, packing the 4 reflector planes x eyes in a 2d grid
+      const int packWidth = 2 * halfWidth;
+      const int packHeight = 2 * halfHeight * layers;
+      m_pprDepthCompTex = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32U, BGFX_TEXTURE_COMPUTE_WRITE);
+      m_pprPayloadTex[0] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
+      m_pprPayloadTex[1] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
+      if (!bgfx::isValid(m_pprDepthCompTex) || !bgfx::isValid(m_pprPayloadTex[0]) || !bgfx::isValid(m_pprPayloadTex[1]))
+      {
+         ReleaseHiZSSRResources();
+         return renderedRT;
+      }
+      m_pprPayloadSampler = std::make_shared<Sampler>(rd, "SSR.PPR"s, sceneRT->m_type, m_pprPayloadTex[1], bgfx::TextureFormat::R32F, packWidth, packHeight, false);
    }
 
    rd->ResetRenderState();
@@ -1659,6 +1684,23 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->GenerateMipChain(prepassRT, prepassRT->GetDepthTextureHandle(), m_ssrHiZTex, width, height, layers, true, "SSR HiZ Pyramid"s);
    rd->GenerateMipChain(renderedRT, renderedRT->GetColorTextureHandle(), m_ssrColorTex, width, height, layers, false, "SSR Color Pyramid"s);
 
+   // 1b. Compute the pixel-projected reflection entries of the 4 planar reflectors of the playfield
+   // (playfield plane and the 3 side walls rising to the glass): the mirrored depth prepass pixels are
+   // scattered into screen space with an atomic depth competition, then hole dilated. The trace pass
+   // gathers the exact planar reflections from the dilated payload table.
+   Matrix3D pprMat[8];
+   for (int eye = 0; eye < 2; eye++) // The compute shader uniforms are arrays of 2 (stereo), duplicate eye 0 in mono
+   {
+      const int srcEye = min(eye, nEyes - 1);
+      pprMat[eye] = GetMVP().GetView(srcEye);
+      pprMat[2 + eye] = GetMVP().GetView(srcEye);
+      pprMat[2 + eye].Invert();
+      pprMat[4 + eye] = matProj[srcEye];
+      pprMat[6 + eye] = matProjInv[srcEye];
+   }
+   rd->ComputePPR(prepassRT, prepassRT->GetDepthTextureHandle(), m_pprDepthCompTex, m_pprPayloadTex[0], m_pprPayloadTex[1], width, height, nEyes, r->m_table->m_right, r->m_table->m_bottom,
+      pprMat, "SSR PPR Entries"s);
+
    // 2. Half resolution deterministic mirror march against the HiZ pyramid (screen space cone tracing:
    // 1 ray per pixel, the lobe integration being performed by the roughness prefiltered color pyramid)
    rd->SetRenderTarget("SSR Trace"s, m_ssrTraceRT, true, true);
@@ -1670,8 +1712,12 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_hiz, m_ssrHiZSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
+   rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
+   rd->m_FBShader->SetVector(
+      ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
    const float maxMipLevel = (float)(int)floor(log2((double)max(width, height)));
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f /* max ray distance: the reflected content is mostly the distant table interior */, 4.f /* thickness */,
       0.f, maxMipLevel);

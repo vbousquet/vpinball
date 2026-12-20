@@ -145,6 +145,10 @@ public:
    // pass targeting dependencyRT (the render target whose content the source is, ordering the generation after its
    // writers and before its consumers through the usual render target dependency machinery)
    void GenerateMipChain(RenderTarget* dependencyRT, bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce, const string& name);
+   // Record the pixel-projected reflection entry computation (planar reflectors of the playfield): clear, scatter
+   // with atomic depth competition, hole dilation. matData holds [view, viewInv, proj, projInv] x [eye0, eye1]
+   void ComputePPR(RenderTarget* dependencyRT, bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex,
+      const int fullWidth, const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const string& name);
 #endif
    void DrawMesh(Shader* shader, const bool isTranparentPass, const Vertex3Ds& center, const float depthBias, std::shared_ptr<MeshBuffer> mb, const PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount);
 #if defined(ENABLE_BGFX)
@@ -489,6 +493,17 @@ public:
    bgfx::ProgramHandle m_rtMipPrograms[8] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
    bgfx::UniformHandle m_rtMipInfoUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_rtMipSamplerUniform = BGFX_INVALID_HANDLE;
+
+   // Pixel-projected reflection compute programs (cs_ppr), indexed by variant (clear/scatter1/scatter2/fill) then array flag
+   bgfx::ProgramHandle m_pprPrograms[8]
+      = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+   bgfx::UniformHandle m_pprRegionUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprGeomUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprMatViewUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprMatViewInvUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprMatProjUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprMatProjInvUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprDepthSamplerUniform = BGFX_INVALID_HANDLE;
 
    uint64_t m_lastGPUFrameLength = 0;
 

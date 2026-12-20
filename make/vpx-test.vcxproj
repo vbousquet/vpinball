@@ -145,6 +145,7 @@
     <ClCompile Include="../../tests/render/test-ball-lights-render.cpp" />
     <ClCompile Include="../../tests/render/test-envmap-render.cpp" />
     <ClCompile Include="../../tests/render/test-mirror-render.cpp" />
+    <ClCompile Include="../../tests/render/test-ppr-render.cpp" />
     <ClCompile Include="../../tests/render/test-multiview-render.cpp" />
     <ClCompile Include="../../tests/render/test-normalmap-render.cpp" />
     <ClCompile Include="../../tests/render/test-renderframe.cpp" />

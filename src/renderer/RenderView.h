@@ -289,6 +289,12 @@ private:
    int m_ssrAccumFrames = 0; // Frames accumulated since the accumulation chain was (re)created (convergence tracking)
    mutable uint32_t m_hiZSSRCheckFrame = 0xFFFFFFFF; // Frame index of the last IsUsingHiZSSR evaluation
    mutable bool m_hiZSSRCheckResult = false;
+
+   // Pixel-projected reflection entry tables (planar reflectors of the playfield): depth competition (atomics,
+   // r32u) and payload before/after the hole dilation (r32f). All pack the 4 planes x eyes in a 2d grid layout
+   bgfx::TextureHandle m_pprDepthCompTex = BGFX_INVALID_HANDLE;
+   bgfx::TextureHandle m_pprPayloadTex[2] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+   std::shared_ptr<Sampler> m_pprPayloadSampler; // Non owning sampler wrapper around the dilated payload table
 #endif
    RenderTarget* ApplyBallMotionBlur(RenderTarget* beforeTonemapRT, RenderTarget* afterTonemapRT);
    RenderTarget* ApplyPostProcessedAntialiasing(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);

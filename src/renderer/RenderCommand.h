@@ -64,7 +64,12 @@ public:
    // Generate the mip chain of 'chainTex' from 'srcTex' (sampled for level 0, allowing depth textures), either
    // min reduced (HiZ depth pyramid, r32f) or box filtered (color prefilter, rgba16f)
    void SetComputeMips(bgfx::TextureHandle srcTex, bgfx::TextureHandle chainTex, const int width, const int height, const int nLayers, const bool minReduce);
-   #endif
+   // Run the pixel-projected reflection entry computation: clear the entry tables, scatter the mirrored depth prepass
+   // pixels with atomic depth competition (2 passes), then dilate the payload into small holes. The matrices are the
+   // per eye view, view inverse, (flipped) projection and projection inverse, 'matData' indexing them [matrix][eye]
+   void SetComputePPR(bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex, const int fullWidth,
+      const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData);
+#endif
    void SetDrawMesh(Shader* shader, std::shared_ptr<MeshBuffer> mb, const RenderDevice::PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount, const bool isTransparent, const float depth);
 #if defined(ENABLE_BGFX)
    void SetDrawTransientMesh(Shader* shader, std::shared_ptr<UIListGeometry> geo, const RenderDevice::PrimitiveTypes type, const uint32_t startIndex,
@@ -94,6 +99,7 @@ private:
       RC_DRAW_QUAD_PT,
       RC_DRAW_QUAD_PNT,
       RC_COMPUTE_MIPS, // BGFX only: generate a mip chain texture from a source texture (HiZ SSR depth/color pyramids)
+      RC_COMPUTE_PPR, // BGFX only: compute the pixel-projected reflection entry tables (planar reflectors of the playfield)
    };
 
    RenderDevice* const m_rd;
@@ -130,7 +136,19 @@ private:
    int m_mipHeight = 0;
    int m_mipLayers = 1;
    bool m_mipMinReduce = false;
-   #endif
+
+   // For RC_COMPUTE_PPR
+   bgfx::TextureHandle m_pprDepthTex = BGFX_INVALID_HANDLE; // Depth prepass depth texture (sampled)
+   bgfx::TextureHandle m_pprDepthCompTex = BGFX_INVALID_HANDLE; // Depth competition table (atomics)
+   bgfx::TextureHandle m_pprPayloadInTex = BGFX_INVALID_HANDLE;
+   bgfx::TextureHandle m_pprPayloadOutTex = BGFX_INVALID_HANDLE;
+   int m_pprFullWidth = 0;
+   int m_pprFullHeight = 0;
+   int m_pprEyes = 1;
+   float m_pprTableWidth = 0.f;
+   float m_pprTableHeight = 0.f;
+   Matrix3D m_pprMat[8]; // [view, viewInv, proj, projInv] x [eye0, eye1]
+#endif
 
    // For RC_DRAW_QUAD_PT / RC_DRAW_QUAD_PNT
    uint8_t m_vertices[4 * sizeof(Vertex3D_NoTex2)]; 
