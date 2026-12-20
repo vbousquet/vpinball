@@ -1782,6 +1782,7 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
    rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
+   rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes); // view position reconstruction for the viewer oriented curvature of the surface
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_denoise);
    rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
 

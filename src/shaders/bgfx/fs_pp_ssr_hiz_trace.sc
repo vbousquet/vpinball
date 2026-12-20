@@ -73,6 +73,32 @@ void main()
    const vec2 u = v_texcoord0;
 
    const float depth0 = texStereoNoLod(tex_depth, u).x;
+   const vec2 nxy = texStereoNoLod(tex_normals, u).xy;
+   vec3 N = ssrDecodeNormal(nxy);
+   const vec3 posV = ssrDepthToViewPos(u, depth0 SSR_EYE_ARG);
+   const vec3 V = -normalize(posV); // toward the viewer (view space, camera at origin looking down -z or +z?)
+   // The prepass normals are stored sign ambiguous: they are flipped to positive z before storage so
+   // that z can be reconstructed from xy, but z positive is not viewer facing for the near horizontal
+   // normals of vertical surfaces (typ. the side walls), whose z sign depends on the camera pitch
+   // instead. The decode thus recovers the true normal or its exact negation, which is harmless for
+   // the reflection direction (invariant under normal negation) but corrupts everything consuming the
+   // orientation: a backface early out firing spuriously, the self intersection origin bias going
+   // into the surface, and the planar reflector test reporting the wrong wall. Since a visible surface
+   // always faces the viewer, the orientation is recovered by flipping toward him
+   if (dot(N, V) < 0.0)
+      N = -N;
+   // Curvature of the receiver surface in radians of normal rotation per half resolution pixel, from
+   // the screen space derivatives of the oriented normal. Computed ahead of the exits below so that
+   // all the lanes of a quad execute the derivative instructions (undefined otherwise). The mirror
+   // reflection direction rotates at up to twice the normal rate: curved surfaces can not mirror
+   // sharply in screen space, their reflection direction field is high frequency and per pixel rays
+   // diverge toward unrelated content, the aliasing of which is the curved surface moire. Widening
+   // the lobe by this spread integrates the content instead of aliasing it: the screen space form of
+   // specular antialiasing (normal variance lobe widening)
+   const vec3 dNx = dFdx(N);
+   const vec3 dNy = dFdy(N);
+   const float curvature = sqrt(dot(dNx, dNx) + dot(dNy, dNy));
+
    if ((depth0 == 1.0) || (depth0 == 0.0)) // Sky or ancillary window: no reflection receiver
    {
       gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
@@ -89,21 +115,6 @@ void main()
       return;
    }
 
-   const vec2 nxy = texStereoNoLod(tex_normals, u).xy;
-   vec3 N = ssrDecodeNormal(nxy);
-   const vec3 posV = ssrDepthToViewPos(u, depth0 SSR_EYE_ARG);
-   const vec3 V = -normalize(posV); // toward the viewer (view space, camera at origin looking down -z or +z?)
-   // The prepass normals are stored sign ambiguous: they are flipped to positive z before storage so
-   // that z can be reconstructed from xy, but z positive is not viewer facing for the near horizontal
-   // normals of vertical surfaces (typ. the side walls), whose z sign depends on the camera pitch
-   // instead. The decode thus recovers the true normal or its exact negation, which is harmless for
-   // the reflection direction (invariant under normal negation) but corrupts everything consuming the
-   // orientation: a backface early out firing spuriously, the self intersection origin bias going
-   // into the surface, and the planar reflector test reporting the wrong wall. Since a visible surface
-   // always faces the viewer, the orientation is recovered by flipping toward him
-   if (dot(N, V) < 0.0)
-      N = -N;
-
    // Deterministic mirror direction: the lobe integration is performed by the roughness prefiltered
    // color pyramid (sampled at the lobe footprint below), not by jittered stochastic sampling. The
    // perceptual roughness floor still applies to the mip selection: perfect mirrors can not be
@@ -113,6 +124,9 @@ void main()
    // continuous visibility below (smooth validation, fallback radiance instead of black misses) that
    // makes it viable, following the industry standard screen space cone tracing model.
    const float clampedRoughness = max(roughness, 0.12);
+   const float roughAperture = 2.0 * clampedRoughness * clampedRoughness;
+   const float curvAperture = 2.0 * curvature; // the mirror reflection direction rotation rate for a rotating normal
+   const float aperture = sqrt(roughAperture * roughAperture + curvAperture * curvAperture);
 
    // Exact planar reflections (pixel-projected): when the receiver surface lies on one of the 4 planar
    // reflectors of the playfield (the playfield plane itself or one of the 3 side walls rising to the
@@ -142,8 +156,7 @@ void main()
             const ivec2 srcPx = ivec2(idx % int(halfSize.x), idx / int(halfSize.x));
             const vec2 srcUv = (vec2(srcPx * 2) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
             const float projScalePpr = 0.5 * u_ssrHizScreen.y * mProj[1][1];
-            const float aperturePpr = 2.0 * clampedRoughness * clampedRoughness;
-            const float footprintPpr = max(aperturePpr * projScalePpr, 1.0);
+            const float footprintPpr = max(aperture * projScalePpr, 1.0);
             const float colorLodPpr = clamp(log2(footprintPpr), 0.0, u_ssrHizParams.w);
             gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
             return;
@@ -209,8 +222,7 @@ void main()
    // to the screen, is independent of the distance (screen space cone tracing): aperture x projection scale, the
    // reflection direction deviation of the GGX lobe being proportional to the squared perceptual roughness
    const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1]; // vertical pixels per projected unit at unit distance
-   const float aperture = 2.0 * clampedRoughness * clampedRoughness; // characteristic reflection deviation of the lobe, in radians
-   const float footprintPixels = max(aperture * projScale, 1.0);
+   const float footprintPixels = max(aperture * projScale, 1.0); // the aperture is the characteristic reflection deviation of the widened lobe, in radians
    const float colorLod = clamp(log2(footprintPixels), 0.0, u_ssrHizParams.w);
 
    const vec2 sampleUV = saturate(hit.xy);
