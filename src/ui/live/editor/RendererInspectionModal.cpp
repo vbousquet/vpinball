@@ -68,6 +68,7 @@ void RendererInspectionModal::Render()
             ImGui::RadioButton("Depth prepass normals", &m_passSelection, IF_NORMAL);
          if (m_editor.m_player->m_renderer->IsMotionVectorPrepass())
             ImGui::RadioButton("Depth prepass motion vectors", &m_passSelection, IF_MOTION_VECTORS);
+         ImGui::RadioButton("SSR reflection sources", &m_passSelection, IF_SSR_DEBUG);
       }
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {

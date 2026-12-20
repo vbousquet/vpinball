@@ -71,6 +71,7 @@ enum InfoMode
    IF_DEPTH,
    IF_NORMAL,
    IF_MOTION_VECTORS,
+   IF_SSR_DEBUG,
    IF_INVALID
 };
 

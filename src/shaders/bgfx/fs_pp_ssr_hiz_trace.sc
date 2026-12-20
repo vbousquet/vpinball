@@ -97,7 +97,7 @@ void main()
    // normals of vertical surfaces (typ. the side walls), whose z sign depends on the camera pitch
    // instead. The decode thus recovers the true normal or its exact negation, which is harmless for
    // the reflection direction (invariant under normal negation) but corrupts everything consuming the
-   // orientation: the backface exit below firing spuriously, the self intersection origin bias going
+   // orientation: a backface early out firing spuriously, the self intersection origin bias going
    // into the surface, and the planar reflector test reporting the wrong wall. Since a visible surface
    // always faces the viewer, the orientation is recovered by flipping toward him
    if (dot(N, V) < 0.0)
@@ -144,12 +144,11 @@ void main()
             const float aperturePpr = 2.0 * clampedRoughness * clampedRoughness;
             const float footprintPpr = max(aperturePpr * projScalePpr, 1.0);
             const float colorLodPpr = clamp(log2(footprintPpr), 0.0, u_ssrHizParams.w);
-            gl_FragColor = vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
+            gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
             return;
          }
       }
    }
-
    // No backface exclusion: the decoded normal is oriented toward the viewer above, so the reflection
    // direction always points into the visible half space (dot(R, N) == dot(V, N) > 0 by construction)
    const vec3 R = reflect(-V, N);
@@ -229,6 +228,19 @@ void main()
    if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
       fallbackRad = texStereoLod(tex_ssr_probe, u, colorLod).rgb;
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
+
+   if (u_ssrProbeParams.y > 0.5)
+   {
+      // Debug visualization of the reflection sources, the channels mixing with the same weights as
+      // the radiance composition: green = exact planar reflection (pixel projected), blue = marched
+      // screen space hit, magenta = playfield probe fallback, red = uncovered ray (null fallback).
+      // No color at all means the pixel is not reflection processed (sky, backface, null strength)
+      const float marchW = quality;
+      const float fallbackW = 1.0 - quality;
+      const vec3 fallbackColor = ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5)) ? vec3(1.0, 0.0, 1.0) : vec3(1.0, 0.25, 0.0);
+      gl_FragColor = vec4(marchW * vec3(0.0, 0.2, 1.0) + fallbackW * fallbackColor, 1.0);
+      return;
+   }
 
    gl_FragColor = vec4(radiance, 1.0);
 }
