@@ -1580,6 +1580,13 @@ void RenderView::ReleaseHiZSSRResources()
       bgfx::destroy(m_ssrColorTex);
       m_ssrColorTex = BGFX_INVALID_HANDLE;
    }
+   if (bgfx::isValid(m_ssrProbeTex))
+   {
+      m_ssrProbeSampler->Invalidate();
+      bgfx::destroy(m_ssrProbeTex);
+      m_ssrProbeTex = BGFX_INVALID_HANDLE;
+   }
+   m_ssrProbeChainWidth = m_ssrProbeChainHeight = m_ssrProbeChainLayers = 0;
    delete m_ssrTraceRT;
    m_ssrTraceRT = nullptr;
    delete m_ssrDenoiseRT;
@@ -1684,6 +1691,42 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->GenerateMipChain(prepassRT, prepassRT->GetDepthTextureHandle(), m_ssrHiZTex, width, height, layers, true, "SSR HiZ Pyramid"s);
    rd->GenerateMipChain(renderedRT, renderedRT->GetColorTextureHandle(), m_ssrColorTex, width, height, layers, false, "SSR Color Pyramid"s);
 
+   // 1c. Mip chain of the playfield reflection probe, the fallback content of the reflection rays whose
+   // correct content is off screen or occluded (unrecoverable in screen space: typically the backbox and
+   // the upper cabinet mirrored in the playfield at steep camera angles). The probe is rendered mirrored
+   // across the playfield plane with the regular view projection, so it is screen aligned with the receiver
+   // pixel and holds linear scene radiance, directly usable as a roughness prefiltered pyramid. It is only
+   // rendered when the static prepass is available (see primitive rendering), its static content being then
+   // free per frame after accumulation.
+   RenderTarget* probeRT = nullptr;
+   if (IsUsingStaticPrepass() || IsEditorView())
+      if (RenderProbe* const probe = r->m_table->GetRenderProbe(RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME))
+         probeRT = probe->GetRenderedTexture();
+   if (probeRT != nullptr)
+   {
+      const int probeWidth = probeRT->GetWidth(), probeHeight = probeRT->GetHeight(), probeLayers = probeRT->m_nLayers;
+      if (m_ssrProbeChainWidth != probeWidth || m_ssrProbeChainHeight != probeHeight || m_ssrProbeChainLayers != probeLayers)
+      {
+         if (bgfx::isValid(m_ssrProbeTex))
+         {
+            m_ssrProbeSampler->Invalidate();
+            bgfx::destroy(m_ssrProbeTex);
+            m_ssrProbeTex = BGFX_INVALID_HANDLE;
+         }
+         m_ssrProbeChainWidth = probeWidth;
+         m_ssrProbeChainHeight = probeHeight;
+         m_ssrProbeChainLayers = probeLayers;
+         m_ssrProbeTex
+            = bgfx::createTexture2D(probeWidth, probeHeight, true, probeLayers, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+         if (bgfx::isValid(m_ssrProbeTex))
+            m_ssrProbeSampler = std::make_shared<Sampler>(rd, "SSR.Probe"s, sceneRT->m_type, m_ssrProbeTex, bgfx::TextureFormat::RGBA16F, probeWidth, probeHeight, false);
+      }
+      if (bgfx::isValid(m_ssrProbeTex))
+         rd->GenerateMipChain(probeRT, probeRT->GetColorTextureHandle(), m_ssrProbeTex, probeWidth, probeHeight, probeLayers, false, "SSR Probe Pyramid"s);
+      else
+         probeRT = nullptr;
+   }
+
    // 1b. Compute the pixel-projected reflection entries of the 4 planar reflectors of the playfield
    // (playfield plane and the 3 side walls rising to the glass): the mirrored depth prepass pixels are
    // scattered into screen space with an atomic depth competition, then hole dilated. The trace pass
@@ -1701,6 +1744,7 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->ComputePPR(prepassRT, prepassRT->GetDepthTextureHandle(), m_pprDepthCompTex, m_pprPayloadTex[0], m_pprPayloadTex[1], width, height, nEyes, r->m_table->m_right, r->m_table->m_bottom,
       pprMat, "SSR PPR Entries"s);
 
+
    // 2. Half resolution deterministic mirror march against the HiZ pyramid (screen space cone tracing:
    // 1 ray per pixel, the lobe integration being performed by the roughness prefiltered color pyramid)
    rd->SetRenderTarget("SSR Trace"s, m_ssrTraceRT, true, true);
@@ -1713,11 +1757,13 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_hiz, m_ssrHiZSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe, probeRT != nullptr ? m_ssrProbeSampler : m_ssrColorSampler);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
    rd->m_FBShader->SetVector(
       ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, 0.f, 0.f, 0.f);
    const float maxMipLevel = (float)(int)floor(log2((double)max(width, height)));
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f /* max ray distance: the reflected content is mostly the distant table interior */, 4.f /* thickness */,
       0.f, maxMipLevel);

@@ -983,14 +983,24 @@ void Primitive::Render(const unsigned int renderMask)
       return;
    
    // only render if we have dynamic reflections to render above the statically prerendered primitive
-   // When the HiZ SSR pipeline owns the reflections, the probe mirror compositing is skipped entirely:
-   // probes become pure data sources (roughness/strength attributes) and are not even rendered anymore
+   // When the HiZ SSR pipeline owns the reflections, the probe mirror compositing is skipped entirely,
+   // but plane reflection probes are still rendered (without compositing) when the static prepass is
+   // available or in the editor: the trace pass uses them as the fallback content of reflection rays
+   // whose correct content is off screen or occluded, unrecoverable by any screen space method. Without
+   // the static prepass (VR, headtracking, dynamic camera), probe rendering would cost a full scene
+   // re-render per frame, so the fallback keeps its screen space guess there. The editor pays this cost
+   // anyway since it never uses the static prepass (as the legacy probe rendering always did).
 #if defined(ENABLE_BGFX)
    const bool hiZSSR = m_renderer->GetActiveView() != nullptr && m_renderer->GetActiveView()->IsUsingHiZSSR();
+   const bool probeFallback = hiZSSR && reflection_probe && reflection_probe->GetType() == RenderProbe::PLANE_REFLECTION
+      && (m_renderer->GetActiveView()->IsUsingStaticPrepass() || m_renderer->GetActiveView()->IsEditorView());
 #else
    const bool hiZSSR = false;
+   const bool probeFallback = false;
 #endif
    RenderTarget *const reflections = reflection_probe && !hiZSSR ? reflection_probe->Render(renderMask) : nullptr;
+   if (probeFallback)
+      reflection_probe->Render(renderMask);
    if (isDynamicOnly && m_d.m_staticRendering && !isPBR && (reflections == nullptr))
       return; 
 

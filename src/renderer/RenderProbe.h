@@ -79,6 +79,7 @@ public:
    void MarkDirtyStatics(RenderView* view); // Mark the view's prerendered static parts as dirty, they are lazily accumulated again over the next frames
    void ReleaseRenderTargets(const RenderView* view); // Release the render targets sized after the given view's render (on resize), recreated on next use
    RenderTarget* Render(const unsigned int renderMask); // Lazily update render probe and returns it
+   RenderTarget* GetRenderedTexture(); // Latest rendered probe texture of the active view, nullptr if never rendered (read only accessor, does not trigger any rendering)
    void RenderRelease();
 
    static const string PLAYFIELD_REFLECTION_RENDERPROBE_NAME;

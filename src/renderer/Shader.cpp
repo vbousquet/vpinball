@@ -445,6 +445,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrHizScreen, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_pprParams, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
    SHADER_UNIFORM(ShaderUniformType::Float2, AO_scale_timeblur, 1),
@@ -463,6 +464,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_SAMPLER(tex_ssr_history_data, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR temporal accumulation age data
    SHADER_SAMPLER(tex_ssr_accum, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR accumulated reflection (same slot as history, read in the resolve pass)
    SHADER_SAMPLER(tex_ssr_ppr, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Pixel-projected reflection payload tables (same slot as history data, not bound in the same passes)
+   SHADER_SAMPLER(tex_ssr_probe, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // Playfield probe mip chain, fallback of occluded/off screen reflection rays (same slot as history, not bound in the same passes)
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA

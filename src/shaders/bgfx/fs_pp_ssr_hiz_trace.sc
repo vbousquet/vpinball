@@ -29,8 +29,10 @@ SAMPLER2DSTEREO(tex_normals,    6);  // Depth prepass color attachment: xy = sha
 SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
 SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
 SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
+SAMPLER2DSTEREO(tex_ssr_probe,  14); // Playfield reflection probe mip chain (fallback content of occluded/off screen rays)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 
+uniform vec4 u_ssrProbeParams; // x = probe valid flag (rendered and chained this frame)
 uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
 #ifdef STEREO
    uniform mat4 u_pprMatViewInv[2];
@@ -117,10 +119,11 @@ void main()
    // free of any marching artifact. The entry table indexed by the plane/eye region at this pixel holds
    // the source pixel winning the depth competition, or 0 where no mirrored content landed (holes larger
    // than the dilation, or content outside of the frame): those fall through to the HiZ march below.
+   int pprPlane = -1;
+   const vec3 posW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
+   const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
    {
-      const vec3 posW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
-      const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
-      const int pprPlane = pprReflectorPlane(posW, normalW);
+      pprPlane = pprReflectorPlane(posW, normalW);
       if (pprPlane >= 0)
       {
          const vec2 halfSize = u_ssrHizScreen.zw;
@@ -210,15 +213,21 @@ void main()
    const float footprintPixels = max(aperture * projScale, 1.0);
    const float colorLod = clamp(log2(footprintPixels), 0.0, u_ssrHizParams.w);
 
-   // Fallback radiance: rays that did not converge to a validated surface (screen exit, iteration
-   // overflow, failed thickness) still carry the best available guess instead of black, the blurred
-   // scene content at the ray end, as production screen space reflections do. Since the reflected
-   // content of a pinball table is mostly its own interior, scene content is a good guess, and being
-   // deliberately over blurred, the guess hides its own error. The continuous blend between hit and
-   // fallback radiance is what makes the output free of binary discontinuities.
    const vec2 sampleUV = saturate(hit.xy);
    const vec3 hitRad = texStereoLod(tex_ssr_color, sampleUV, colorLod).rgb;
-   const vec3 fallbackRad = texStereoLod(tex_ssr_color, sampleUV, min(colorLod + 3.0, u_ssrHizParams.w)).rgb;
+   // Fallback radiance of the rays whose correct content is off screen or occluded: the mirrored probe
+   // image of the playfield plane, but strictly for the pixels of that plane, where it is exact at the
+   // receiver position, including the near content. It can not be reindexed for off plane receivers:
+   // positional sampling skims the low clutter of the table (rubbers, brackets, the mounting hardware
+   // of the reflecting part itself) and direction indexing picks near field content at wrong parallax,
+   // the probe being a pinhole image tied to the plane viewpoint rather than a receiver centered
+   // environment map. Wrong content being worse than no content, uncovered rays fade out everywhere
+   // else (a null fallback: the additive composite leaves the base shading and its baked environment
+   // specular, the look these parts always had since they never were probe composited). The continuous
+   // blend between hit and fallback radiance is what makes the output free of binary discontinuities.
+   vec3 fallbackRad = vec3(0.0, 0.0, 0.0);
+   if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+      fallbackRad = texStereoLod(tex_ssr_probe, u, colorLod).rgb;
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
 
    gl_FragColor = vec4(radiance, 1.0);

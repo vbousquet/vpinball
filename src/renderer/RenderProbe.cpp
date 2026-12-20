@@ -181,6 +181,15 @@ RenderTarget* RenderProbe::Render(const unsigned int renderMask)
    }
 }
 
+RenderTarget* RenderProbe::GetRenderedTexture()
+{
+   // The probe textures are lazy render products: an existing target has been rendered at least once,
+   // and its content persists across frames until the next render (static probes are only re-rendered
+   // when the static content is dirtied, their texture holding the converged content in between)
+   const auto it = m_viewState.find(m_renderer->GetActiveView());
+   return (it != m_viewState.end()) ? it->second.dynamicRT : nullptr;
+}
+
 void RenderProbe::ExtendAreaOfInterest(const float xMin, const float xMax, const float yMin, const float yMax)
 {
    ViewState& vs = State();
