@@ -84,7 +84,8 @@ void main()
    const float strength = attrib.y;
    if (strength < 0.005)
    {
-      gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+      // Debug: white = the pixel is not reflection processed at all (no authored reflection strength)
+      gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.7, 0.7, 0.7, 1.0) : vec4(0.0, 0.0, 0.0, 0.0);
       return;
    }
 
@@ -233,11 +234,24 @@ void main()
    {
       // Debug visualization of the reflection sources, the channels mixing with the same weights as
       // the radiance composition: green = exact planar reflection (pixel projected), blue = marched
-      // screen space hit, magenta = playfield probe fallback, red = uncovered ray (null fallback).
-      // No color at all means the pixel is not reflection processed (sky, backface, null strength)
+      // screen space hit, magenta = playfield probe fallback, yellow = the march converged but the
+      // hit was rejected (thickness or screen edge), brown = the reflection direction tilts backward
+      // behind the camera (content unresolvable in screen space), orange = the march left the screen,
+      // red = the march exhausted its iteration budget without converging (parallel racing), white =
+      // no reflection strength authored. Black means sky or no depth
       const float marchW = quality;
       const float fallbackW = 1.0 - quality;
-      const vec3 fallbackColor = ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5)) ? vec3(1.0, 0.0, 1.0) : vec3(1.0, 0.25, 0.0);
+      vec3 fallbackColor;
+      if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+         fallbackColor = vec3(1.0, 0.0, 1.0); // Probe fallback
+      else if (R.z > 0.0001)
+         fallbackColor = vec3(0.5, 0.25, 0.05); // Reflection direction tilting backward behind the camera
+      else if (hit.w > 0.0)
+         fallbackColor = vec3(1.0, 0.8, 0.0); // Converged but rejected
+      else if (any(lessThan(hit.xy, vec2(0.0, 0.0))) || any(greaterThan(hit.xy, vec2(1.0, 1.0))))
+         fallbackColor = vec3(1.0, 0.45, 0.0); // March left the screen
+      else
+         fallbackColor = vec3(1.0, 0.1, 0.0); // Iteration overflow (parallel racing)
       gl_FragColor = vec4(marchW * vec3(0.0, 0.2, 1.0) + fallbackW * fallbackColor, 1.0);
       return;
    }

@@ -69,6 +69,31 @@ void RendererInspectionModal::Render()
          if (m_editor.m_player->m_renderer->IsMotionVectorPrepass())
             ImGui::RadioButton("Depth prepass motion vectors", &m_passSelection, IF_MOTION_VECTORS);
          ImGui::RadioButton("SSR reflection sources", &m_passSelection, IF_SSR_DEBUG);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Color coding of the reflection pipeline:\n"
+               "Green: exact planar reflection (pixel projected)\n"
+               "Blue: marched screen space hit (brightness = hit quality)\n"
+               "Magenta: playfield probe fallback\n"
+               "Yellow: march converged but hit rejected (thickness or screen edge)\n"
+               "Brown: reflection direction tilts backward behind the camera\n"
+               "Orange: march left the screen\n"
+               "Red: march exhausted its iteration budget (parallel racing)\n"
+               "White: no reflection strength authored\n"
+               "Black: sky or no depth");
+         if (m_passSelection == IF_SSR_DEBUG)
+         {
+            ImGui::Indent();
+            ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.1f, 1.0f), "Exact planar reflection");
+            ImGui::TextColored(ImVec4(0.2f, 0.4f, 1.0f, 1.0f), "Marched screen space hit");
+            ImGui::TextColored(ImVec4(1.0f, 0.1f, 1.0f, 1.0f), "Playfield probe fallback");
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "March converged, hit rejected");
+            ImGui::TextColored(ImVec4(0.5f, 0.25f, 0.05f, 1.0f), "Reflection tilts behind camera");
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.0f, 1.0f), "March left the screen");
+            ImGui::TextColored(ImVec4(1.0f, 0.1f, 0.0f, 1.0f), "March iteration overflow");
+            ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "No reflection strength authored");
+            ImGui::TextColored(ImVec4(0.1f, 0.1f, 0.1f, 1.0f), "Sky or no depth");
+            ImGui::Unindent();
+         }
       }
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {
