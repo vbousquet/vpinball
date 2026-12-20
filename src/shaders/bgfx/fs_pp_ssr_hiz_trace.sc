@@ -237,25 +237,46 @@ void main()
    const vec2 sampleUV = saturate(hit.xy);
    const vec3 hitRad = texStereoLod(tex_ssr_color, sampleUV, colorLod).rgb;
    // Fallback radiance of the rays whose correct content is off screen or occluded: the mirrored probe
-   // image of the playfield plane, but strictly for the pixels of that plane, where it is exact at the
-   // receiver position, including the near content. It can not be reindexed for off plane receivers:
-   // positional sampling skims the low clutter of the table (rubbers, brackets, the mounting hardware
-   // of the reflecting part itself) and direction indexing picks near field content at wrong parallax,
-   // the probe being a pinhole image tied to the plane viewpoint rather than a receiver centered
-   // environment map. Wrong content being worse than no content, uncovered rays fade out everywhere
-   // else (a null fallback: the additive composite leaves the base shading and its baked environment
-   // specular, the look these parts always had since they never were probe composited). The continuous
-   // blend between hit and fallback radiance is what makes the output free of binary discontinuities.
+   // image of the playfield plane, reindexed for the receivers of every reflective surface. The probe is
+   // rendered from the mirrored camera with the regular view projection, so the reflection of a receiver
+   // on the plane projects to its own screen position. For off plane receivers the sample is reindexed to
+   // the projection of the point where the reflection ray intersects the plane: the plane is invariant
+   // under the mirroring so its points project identically in both views, and most of the reflected
+   // content of a pinball table lies close to it. Rays tilting away from the plane are sampled far along
+   // the direction instead, treating the probe as a distant environment image: their content is the upper
+   // table structures, distant enough for the parallax error to be small. The reindexing is approximate
+   // for near field content (the probe is a pinhole image tied to the plane viewpoint, not a receiver
+   // centered environment map) but a continuous approximate baseline is perceptually preferable to the
+   // alternation of hits and black misses: binary covered/uncovered coverage at pixel frequency is the
+   // curved surface moire, and where no hit exists the reflection of the upper table imaged by the probe
+   // is the physically correct answer for the glossy plastics arching over the playfield.
    vec3 fallbackRad = vec3(0.0, 0.0, 0.0);
-   if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
-      fallbackRad = texStereoLod(tex_ssr_probe, u, colorLod).rgb;
+   bool probeValid = false;
+   if (u_ssrProbeParams.x > 0.5)
+   {
+      // Playfield plane in view space: the world plane coefficients transform by the inverse transpose
+      // of the point transform, which for the world-from-view matrix is the vector matrix product
+      const vec4 planeV = mul(vec4(0.0, 0.0, 1.0, 0.0), mPprViewInv);
+      const float planeDenom = dot(planeV, vec4(R, 0.0));
+      float tProbe = 10000.0; // No plane intersection ahead: sample far along the direction (vanishing point)
+      if (abs(planeDenom) > 0.000001)
+      {
+         const float tPlane = -dot(planeV, vec4(posV, 1.0)) / planeDenom;
+         if ((tPlane > 0.0) && (tPlane < tProbe))
+            tProbe = tPlane;
+      }
+      const vec3 probeUvz = ssrViewToUvZ(posV + R * tProbe SSR_EYE_ARG);
+      probeValid = all(greaterThanEqual(probeUvz.xy, vec2_splat(0.0))) && all(lessThanEqual(probeUvz.xy, vec2_splat(1.0)));
+      if (probeValid)
+         fallbackRad = texStereoLod(tex_ssr_probe, probeUvz.xy, colorLod).rgb;
+   }
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
 
    if (u_ssrProbeParams.y > 0.5)
    {
       // Debug visualization of the reflection sources, the channels mixing with the same weights as
       // the radiance composition: green = exact planar reflection (pixel projected), blue = marched
-      // screen space hit, magenta = playfield probe fallback, yellow = the march converged but the
+      // screen space hit, magenta = probe fallback, yellow = the march converged but the
       // hit was rejected (thickness or screen edge), brown = the reflection direction tilts backward
       // behind the camera (content unresolvable in screen space), orange = the march left the screen,
       // red = the march exhausted its iteration budget without converging (parallel racing), white =
@@ -263,8 +284,8 @@ void main()
       const float marchW = quality;
       const float fallbackW = 1.0 - quality;
       vec3 fallbackColor;
-      if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
-         fallbackColor = vec3(1.0, 0.0, 1.0); // Probe fallback
+      if ((u_ssrProbeParams.x > 0.5) && probeValid)
+         fallbackColor = vec3(1.0, 0.0, 1.0); // Probe fallback (any reflective surface)
       else if (R.z > 0.0001)
          fallbackColor = vec3(0.5, 0.25, 0.05); // Reflection direction tilting backward behind the camera
       else if (hit.w > 0.0)

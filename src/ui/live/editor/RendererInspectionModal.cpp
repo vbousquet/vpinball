@@ -73,7 +73,7 @@ void RendererInspectionModal::Render()
             ImGui::SetTooltip("Color coding of the reflection pipeline:\n"
                "Green: exact planar reflection (pixel projected)\n"
                "Blue: marched screen space hit (brightness = hit quality)\n"
-               "Magenta: playfield probe fallback\n"
+               "Magenta: probe fallback\n"
                "Yellow: march converged but hit rejected (thickness or screen edge)\n"
                "Brown: reflection direction tilts backward behind the camera\n"
                "Orange: march left the screen\n"
@@ -85,7 +85,7 @@ void RendererInspectionModal::Render()
             ImGui::Indent();
             ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.1f, 1.0f), "Exact planar reflection");
             ImGui::TextColored(ImVec4(0.2f, 0.4f, 1.0f, 1.0f), "Marched screen space hit");
-            ImGui::TextColored(ImVec4(1.0f, 0.1f, 1.0f, 1.0f), "Playfield probe fallback");
+            ImGui::TextColored(ImVec4(1.0f, 0.1f, 1.0f, 1.0f), "Probe fallback");
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "March converged, hit rejected");
             ImGui::TextColored(ImVec4(0.5f, 0.25f, 0.05f, 1.0f), "Reflection tilts behind camera");
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.0f, 1.0f), "March left the screen");
