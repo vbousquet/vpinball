@@ -196,8 +196,17 @@ void main()
    // tolerance window. Binary validation is what turns the hit/miss pattern into an aliased, noise like
    // image; a continuous weight makes the reflection a continuous function of the screen position.
    float quality = 0.0;
-   if (hit.w > 0.0) // The march converged inside the screen (0 on screen exit or iteration overflow)
+   const bool hitInside = all(greaterThanEqual(hit.xy, vec2(0.0, 0.0))) && all(lessThanEqual(hit.xy, vec2(1.0, 1.0)));
+   if (hit.w > 0.0 || hitInside) // Converged, or budget exhausted inside the screen: evaluate the proximity
    {
+      // Iteration overflow acceptance: a ray exhausting its budget while racing nearly parallel to a
+      // surface ends close to it, and the content there is approximately the correct reflection (at
+      // the tangent limit the reflected content is the skimmed surface itself, further along). The
+      // thickness validation below is the discriminator: rays dying in open space show a large depth
+      // gap and are rejected, while racing rays hugging their surface pass with a continuous weight.
+      // True receiver self hits are rare in the overflow population since the ray leaves the receiver
+      // pixel footprint quickly in screen space, and curved receivers legitimately mirror themselves
+      // at near tangent incidence
       const float hitDepth = texStereoNoLod(tex_depth, hit.xy).x;
       const vec3 surfaceV = ssrDepthToViewPos(hit.xy, hitDepth SSR_EYE_ARG);
       const vec3 rayHitV = ssrDepthToViewPos(hit.xy, hit.z SSR_EYE_ARG);
