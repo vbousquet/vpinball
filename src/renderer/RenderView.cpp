@@ -1763,7 +1763,7 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
    rd->m_FBShader->SetVector(
       ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
-   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, (probeRT != nullptr) && g_pplayer->m_ssrProbeFallback ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
    const float maxMipLevel = (float)(int)floor(log2((double)max(width, height)));
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f /* max ray distance: the reflected content is mostly the distant table interior */, 4.f /* thickness */,
       0.f, maxMipLevel);
