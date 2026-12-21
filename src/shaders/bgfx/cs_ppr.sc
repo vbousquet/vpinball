@@ -176,10 +176,15 @@ void main() {
    }
 
 #elif defined(FILL)
-   // Dilate valid payloads into small holes: for an empty pixel, copy the payload of the nearest
-   // valid neighbor inside a 5x5 window clamped to its plane/eye region (magnification holes are
-   // 1-2 px). Valid pixels copy through. Larger empty areas stay empty and fall back to the HiZ
-   // march in the gather.
+   // Dilate valid payloads into holes: for an empty pixel, copy the payload of a valid neighbor inside
+   // a 7x7 window clamped to its plane/eye region. The mirror warp magnification is anisotropic and
+   // unbounded at grazing reflection angles, so holes reach several pixels along the walls and lanes.
+   // The copy is depth aware: holes form inside the magnified foreground surface, so the neighbor
+   // winning the closest depth competition in the window is the right continuation, while a purely
+   // distance based copy leaks background content into the foreground holes near occlusion boundaries
+   // (typ. the plastics arching over the lane woods). Dilated payloads are written negated: the gather
+   // uses the magnitude and the sign marks the fill provenance for the debug visualization. Valid
+   // pixels copy through. Larger empty areas stay empty and fall back to the HiZ march in the gather.
    const ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
    const ivec2 regionSize = ivec2(u_pprRegion.xy);
    const int nEyes = int(u_pprGeom.w);
@@ -197,19 +202,26 @@ void main() {
    const ivec2 rmin = regionOrigin;
    const ivec2 rmax = regionOrigin + regionSize - 1;
    float best = 0.0;
+   uint bestKey = 0xFFFFFFFFu;
    int bestDist = 2147483647;
-   for (int dy = -2; dy <= 2; dy++)
-      for (int dx = -2; dx <= 2; dx++)
+   for (int dy = -3; dy <= 3; dy++)
+      for (int dx = -3; dx <= 3; dx++)
       {
          const ivec2 np = clamp(pos + ivec2(dx, dy), rmin, rmax);
          const float v = imageLoad(u_pprPayloadIn, np).x;
+         if (v == 0.0)
+            continue;
+         // The competition key is the winner depth bits (atomic min): smaller is closer to the camera,
+         // the foreground layer the holes belong to. Spatial distance only breaks depth ties
+         const uint key = LOADPIXEL_r32ui(u_pprDepth, np);
          const int dist = abs(dx) + abs(dy);
-         if ((v != 0.0) && (dist < bestDist))
+         if ((key < bestKey) || ((key == bestKey) && (dist < bestDist)))
          {
             best = v;
+            bestKey = key;
             bestDist = dist;
          }
       }
-   imageStore(u_pprPayloadOut, pos, vec4(best, 0.0, 0.0, 0.0));
+   imageStore(u_pprPayloadOut, pos, vec4(-best, 0.0, 0.0, 0.0));
 #endif
 }

@@ -147,7 +147,10 @@ void main()
          const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(halfSize.x), (pprPlane >> 1) * int(halfSize.y) + eye * 2 * int(halfSize.y));
          const vec2 packedSize = vec2(2.0 * halfSize.x, 2.0 * halfSize.y * N_EYES);
          const vec2 pprUv = (vec2(regionOrigin + halfPixel) + vec2(0.5, 0.5)) / packedSize;
-         const float payload = texNoLod(tex_ssr_ppr, pprUv).x;
+         // Dilated payloads are negated by the fill pass: the magnitude is the source pixel index,
+         // the sign marks the provenance for the debug visualization (direct scatter vs hole fill)
+         const float payloadRaw = texNoLod(tex_ssr_ppr, pprUv).x;
+         const float payload = abs(payloadRaw);
          if (payload > 0.5)
          {
             // Decode the source pixel and read the prefiltered color pyramid at the lobe footprint,
@@ -158,7 +161,9 @@ void main()
             const float projScalePpr = 0.5 * u_ssrHizScreen.y * mProj[1][1];
             const float footprintPpr = max(aperture * projScalePpr, 1.0);
             const float colorLodPpr = clamp(log2(footprintPpr), 0.0, u_ssrHizParams.w);
-            gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
+            gl_FragColor = u_ssrProbeParams.y > 0.5
+               ? (payloadRaw > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(0.45, 0.65, 0.0, 1.0))
+               : vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
             return;
          }
       }
@@ -275,7 +280,8 @@ void main()
    if (u_ssrProbeParams.y > 0.5)
    {
       // Debug visualization of the reflection sources, the channels mixing with the same weights as
-      // the radiance composition: green = exact planar reflection (pixel projected), blue = marched
+      // the radiance composition: green = exact planar reflection (pixel projected, olive when dilation
+      // filled rather than direct scatter), blue = marched
       // screen space hit, magenta = probe fallback, yellow = the march converged but the
       // hit was rejected (thickness or screen edge), brown = the reflection direction tilts backward
       // behind the camera (content unresolvable in screen space), orange = the march left the screen,
