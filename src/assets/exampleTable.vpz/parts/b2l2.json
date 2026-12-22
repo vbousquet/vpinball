@@ -92,7 +92,7 @@
     },
     {
       "center": {
-        "x": 725.7334594726563,
+        "x": 725.7334594726562,
         "y": 700.421875
       },
       "ui_locked": false,
@@ -123,8 +123,7 @@
   "mesh_radius": 20.0,
   "modulate_vs_add": 0.8999999761581421,
   "blink_pattern": "10",
-  "bulb_light": true,
-  "intensity": 5.0,
+  "intensity": 0.5,
   "color2": 16777215,
   "color": 9422335,
   "fader": 1,
@@ -145,5 +144,6 @@
   "state": 0.0,
   "surface": "",
   "transmission_scale": 0.5,
-  "visible": true
+  "visible": true,
+  "type": 2
 }

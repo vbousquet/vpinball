@@ -365,7 +365,7 @@
     },
     {
       "center": {
-        "x": 216.32424926757813,
+        "x": 216.32424926757812,
         "y": 1558.1739501953125
       },
       "ui_locked": false,
@@ -617,8 +617,7 @@
   "mesh_radius": 20.0,
   "modulate_vs_add": 0.8999999761581421,
   "blink_pattern": "10",
-  "bulb_light": true,
-  "intensity": 7.0,
+  "intensity": 0.7000000000000001,
   "color2": 16777215,
   "color": 4831743,
   "fader": 2,
@@ -636,8 +635,9 @@
   "show_reflection_on_ball": true,
   "state_legacy": 0,
   "static_bulb_mesh": false,
-  "state": 0.0,
+  "state": 1.0,
   "surface": "",
   "transmission_scale": 0.5,
-  "visible": true
+  "visible": true,
+  "type": 2
 }

@@ -617,8 +617,7 @@
   "mesh_radius": 20.0,
   "modulate_vs_add": 0.8999999761581421,
   "blink_pattern": "10",
-  "bulb_light": true,
-  "intensity": 7.0,
+  "intensity": 0.7000000000000001,
   "color2": 16777215,
   "color": 4234239,
   "fader": 1,
@@ -639,5 +638,6 @@
   "state": 0.0,
   "surface": "",
   "transmission_scale": 0.5,
-  "visible": true
+  "visible": true,
+  "type": 2
 }

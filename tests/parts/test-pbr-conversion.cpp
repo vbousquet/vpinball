@@ -73,3 +73,51 @@ TEST_CASE("PBR conversion: part capability")
    CHECK_FALSE(PBRIsCapablePart(ItemTypeEnum::eItemTextbox));
    CHECK_FALSE(PBRIsCapablePart(ItemTypeEnum::eItemBall));
 }
+
+TEST_CASE("PBR conversion: stock test table is converted")
+{
+   CComObject<PinTable> *table;
+   CComObject<PinTable>::CreateInstance(&table);
+   table->AddRef();
+   TestFileFeedback feedback;
+   REQUIRE(SUCCEEDED(table->LoadGameFromFilename(GetAssetPath() / "test000-default-table.vpx", feedback)));
+
+   int legacyMaterials = 0;
+   for (Material *mat : table->m_materials)
+   {
+      if (mat->m_type == Material::MaterialType::PBR)
+         continue;
+      vector<WhereUsedInfo> used;
+      table->ShowWhereMaterialUsed(used, mat);
+      int visualUsers = 0, physicsUsers = 0;
+      for (const WhereUsedInfo &use : used)
+         (use.whereUsedPropertyName.find("hysics") != string::npos ? physicsUsers : visualUsers)++;
+      const string lowerName = lowerCase(mat->m_name);
+      if ((visualUsers == 0 && physicsUsers > 0) || lowerName.find("physics") != string::npos)
+         continue;
+      CAPTURE(mat->m_name);
+      legacyMaterials++;
+   }
+
+   int convertibleHaloLights = 0, pbrLights = 0;
+   for (IEditable *part : table->GetParts())
+   {
+      if (part->GetItemType() != ItemTypeEnum::eItemLight)
+         continue;
+      Light *const light = static_cast<Light *>(part);
+      if (light->m_d.m_type == LightType::PBR)
+         pbrLights++;
+      const bool scene = light->GetCurrentHeight() > table->m_glassTopHeight;
+      const bool insert = !scene && PBRIsInsertLight(light->GetCurrentHeight(), light->m_d.m_falloff, 50.f);
+      if (light->m_d.m_type == LightType::Halo && !light->m_desktopBackdrop && !light->m_d.m_imageMode && !insert)
+      {
+         CAPTURE(light->GetName());
+         convertibleHaloLights++;
+      }
+   }
+
+   CHECK(legacyMaterials == 0);
+   CHECK(convertibleHaloLights == 0);
+   CHECK(pbrLights == 4);
+   table->Release();
+}

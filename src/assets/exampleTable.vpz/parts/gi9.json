@@ -14,7 +14,7 @@
   "dragpoints": [
     {
       "center": {
-        "x": 571.4121704101563,
+        "x": 571.4121704101562,
         "y": 32.93316650390625
       },
       "ui_locked": false,
@@ -80,7 +80,7 @@
     {
       "center": {
         "x": 303.82177734375,
-        "y": 164.21768188476563
+        "y": 164.21768188476562
       },
       "ui_locked": false,
       "ui_visible": true,
@@ -171,7 +171,7 @@
     {
       "center": {
         "x": 562.384033203125,
-        "y": 517.2944946289063
+        "y": 517.2944946289062
       },
       "ui_locked": false,
       "ui_visible": true,
@@ -183,7 +183,7 @@
     },
     {
       "center": {
-        "x": 705.9976196289063,
+        "x": 705.9976196289062,
         "y": 437.7806701660156
       },
       "ui_locked": false,
@@ -196,7 +196,7 @@
     },
     {
       "center": {
-        "x": 587.4312133789063,
+        "x": 587.4312133789062,
         "y": 326.38555908203125
       },
       "ui_locked": false,
@@ -240,8 +240,7 @@
   "mesh_radius": 20.0,
   "modulate_vs_add": 0.8999999761581421,
   "blink_pattern": "10",
-  "bulb_light": true,
-  "intensity": 3.0,
+  "intensity": 0.30000000000000004,
   "color2": 16777215,
   "color": 4234239,
   "fader": 2,
@@ -262,5 +261,6 @@
   "state": 0.0,
   "surface": "",
   "transmission_scale": 0.5,
-  "visible": true
+  "visible": true,
+  "type": 2
 }
