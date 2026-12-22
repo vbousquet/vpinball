@@ -3,6 +3,8 @@
 #include "core/stdafx.h"
 #include "bake/BakeEnvironmentAO.h"
 
+#include "utils/color.h"
+
 namespace
 {
 
@@ -60,38 +62,29 @@ inline void TangentBasis(const float nx, const float ny, const float nz, float &
 
 inline float Frac(const float x) { return x - floorf(x); }
 
-float AlphaAt(const BaseTexture &texture, const int x, const int y)
+float ColorChannelAt(const BakeScene::TextureData &texture, const int x, const int y, const int channel)
 {
-   const uint8_t *data = static_cast<const uint8_t *>(texture.datac());
-   if (data == nullptr || x < 0 || y < 0 || x >= static_cast<int>(texture.width()) || y >= static_cast<int>(texture.height()))
+   const std::shared_ptr<const BaseTexture> &bitmap = texture.bitmap;
+   const uint8_t *data = bitmap != nullptr ? static_cast<const uint8_t *>(bitmap->datac()) : nullptr;
+   if (data == nullptr || x < 0 || y < 0 || x >= static_cast<int>(bitmap->width()) || y >= static_cast<int>(bitmap->height()))
       return 1.f;
-   const size_t pixel = static_cast<size_t>(y) * texture.width() + x;
-   switch (texture.m_format)
-   {
-   case BaseTexture::RGBA:
-   case BaseTexture::SRGBA: return static_cast<float>(data[pixel * 4 + 3]) * (1.f / 255.f);
-   case BaseTexture::BW:
-   case BaseTexture::RGB:
-   case BaseTexture::SRGB:
-   case BaseTexture::SRGB565: return 1.f;
-   case BaseTexture::RGBA_FP32:
-   {
-      const float *f = static_cast<const float *>(texture.datac());
-      return clamp(f[pixel * 4 + 3], 0.f, 1.f);
-   }
-   case BaseTexture::RGB_FP32:
-   case BaseTexture::BW_FP32: return 1.f;
-   case BaseTexture::RGB_FP16:
-   case BaseTexture::RGBA_FP16: return 1.f; // extraction canonicalizes authored byte textures; float alpha is not used by VPX base color maps
-   default: return 1.f;
-   }
+   // Extraction canonicalizes textures to four byte channels. Color decoding follows the source
+   // color space captured in TextureData; alpha is a linear coverage coefficient in every format.
+   const size_t pixel = static_cast<size_t>(y) * bitmap->width() + x;
+   const uint8_t v = data[pixel * 4 + channel];
+   if (channel < 3 && !texture.linearColor)
+      return InvsRGB8(v);
+   return static_cast<float>(v) * (1.f / 255.f);
 }
 
-float SampleTextureAlpha(const BakeScene::TextureData &texture, const float u, const float v)
+void SampleTextureRGBA(const BakeScene::TextureData &texture, const float u, const float v, float rgba[4])
 {
    const std::shared_ptr<const BaseTexture> &bitmap = texture.bitmap;
    if (bitmap == nullptr || bitmap->datac() == nullptr || bitmap->width() == 0 || bitmap->height() == 0)
-      return 1.f;
+   {
+      rgba[0] = rgba[1] = rgba[2] = rgba[3] = 1.f;
+      return;
+   }
 
    // Base-color texture sampling uses repeat addressing in the renderer. Keep texel-center
    // bilinear filtering and clamp edge texels after wrapping the sample coordinate.
@@ -112,11 +105,21 @@ float SampleTextureAlpha(const BakeScene::TextureData &texture, const float u, c
    const int y1 = wrap(y0 + 1, h);
    const int xx0 = wrap(x0, w);
    const int yy0 = wrap(y0, h);
-   const float a00 = AlphaAt(*bitmap, xx0, yy0);
-   const float a10 = AlphaAt(*bitmap, x1, yy0);
-   const float a01 = AlphaAt(*bitmap, xx0, y1);
-   const float a11 = AlphaAt(*bitmap, x1, y1);
-   return (a00 * (1.f - tx) + a10 * tx) * (1.f - ty) + (a01 * (1.f - tx) + a11 * tx) * ty;
+   for (int channel = 0; channel < 4; channel++)
+   {
+      const float c00 = ColorChannelAt(texture, xx0, yy0, channel);
+      const float c10 = ColorChannelAt(texture, x1, yy0, channel);
+      const float c01 = ColorChannelAt(texture, xx0, y1, channel);
+      const float c11 = ColorChannelAt(texture, x1, y1, channel);
+      rgba[channel] = (c00 * (1.f - tx) + c10 * tx) * (1.f - ty) + (c01 * (1.f - tx) + c11 * tx) * ty;
+   }
+}
+
+float SampleTextureAlpha(const BakeScene::TextureData &texture, const float u, const float v)
+{
+   float rgba[4];
+   SampleTextureRGBA(texture, u, v, rgba);
+   return rgba[3];
 }
 
 float CoverageAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
@@ -155,6 +158,80 @@ float CoverageAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
          textureCoverage = textureCoverage < texture.alphaTestValue ? 0.f : 1.f;
    }
    return clamp(materialCoverage * textureCoverage, 0.f, 1.f);
+}
+
+bool HitTextureUV(const BakeScene &scene, const BakeBvh::Hit &hit, float &u, float &v)
+{
+   if (hit.tri >= scene.triPartIndex.size())
+      return false;
+   const uint32_t ia = scene.indices[3 * hit.tri + 0];
+   const uint32_t ib = scene.indices[3 * hit.tri + 1];
+   const uint32_t ic = scene.indices[3 * hit.tri + 2];
+   const Vertex3D_NoTex2 &a = scene.vertices[ia];
+   const Vertex3D_NoTex2 &b = scene.vertices[ib];
+   const Vertex3D_NoTex2 &c = scene.vertices[ic];
+   const float w = 1.f - hit.u - hit.v;
+   u = w * a.tu + hit.u * b.tu + hit.v * c.tu;
+   v = w * a.tv + hit.u * b.tv + hit.v * c.tv;
+   return true;
+}
+
+struct HitTransmission
+{
+   float r = 1.f, g = 1.f, b = 1.f;
+};
+
+HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
+{
+   HitTransmission result;
+   if (hit.tri >= scene.triPartIndex.size())
+      return result;
+   const uint32_t partIndex = scene.triPartIndex[hit.tri];
+   if (partIndex >= scene.parts.size())
+      return result;
+   const BakeScene::PartSpan &span = scene.parts[partIndex];
+   if (!span.occluder)
+      return result;
+
+   float materialCoverage = 1.f;
+   float materialTransmission = 0.f;
+   float tintR = 1.f, tintG = 1.f, tintB = 1.f;
+   if (span.materialIndex >= 0 && span.materialIndex < static_cast<int>(scene.materials.size()))
+   {
+      const BakeScene::MaterialData &material = scene.materials[span.materialIndex];
+      materialCoverage = material.opacityActive ? clamp(material.opacity, 0.f, 1.f) : 1.f;
+      materialTransmission = clamp(material.transmission, 0.f, 1.f);
+      tintR = material.baseR;
+      tintG = material.baseG;
+      tintB = material.baseB;
+   }
+
+   float textureCoverage = 1.f;
+   float u = 0.f, v = 0.f;
+   const bool hasUV = HitTextureUV(scene, hit, u, v);
+   if (hasUV && span.baseTextureIndex >= 0 && span.baseTextureIndex < static_cast<int>(scene.textures.size()))
+   {
+      const BakeScene::TextureData &texture = scene.textures[span.baseTextureIndex];
+      float rgba[4];
+      SampleTextureRGBA(texture, u, v, rgba);
+      textureCoverage = rgba[3];
+      if (texture.alphaTestValue > 0.f)
+         textureCoverage = textureCoverage < texture.alphaTestValue ? 0.f : 1.f;
+      tintR *= rgba[0];
+      tintG *= rgba[1];
+      tintB *= rgba[2];
+   }
+
+   float transmissionMask = 1.f;
+   if (hasUV && span.ormTextureIndex >= 0 && span.ormTextureIndex < static_cast<int>(scene.textures.size()))
+      transmissionMask = SampleTextureAlpha(scene.textures[span.ormTextureIndex], u, v);
+
+   const float coverage = clamp(materialCoverage * textureCoverage, 0.f, 1.f);
+   const float sheetTransmission = clamp(materialTransmission * transmissionMask, 0.f, 1.f);
+   result.r = (1.f - coverage) + coverage * clamp(tintR * sheetTransmission, 0.f, 1.f);
+   result.g = (1.f - coverage) + coverage * clamp(tintG * sheetTransmission, 0.f, 1.f);
+   result.b = (1.f - coverage) + coverage * clamp(tintB * sheetTransmission, 0.f, 1.f);
+   return result;
 }
 
 void ShadingNormalAtHit(const BakeScene &scene, const BakeBvh::Hit &hit, float &nx, float &ny, float &nz)
@@ -325,6 +402,71 @@ float BakeEnvironmentAO::ShadowTransmittance(
       remaining -= advance;
    }
    return clamp(transmittance, 0.f, 1.f);
+}
+
+BakeSpectrum BakeEnvironmentAO::ShadowSpectralTransmittance(
+   const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, const uint32_t skipPartIndex)
+{
+   BakeSpectrum result;
+   if (maxDistance <= 0.f)
+      return result;
+
+   constexpr float stepEpsilon = 1e-3f;
+   constexpr float transmittanceEpsilon = 0.01f;
+   Vertex3Ds ro = origin;
+   float remaining = maxDistance;
+   bool receiverSkipped = false;
+   for (int crossing = 0; crossing < 8 && remaining > stepEpsilon * 2.f && max(result.r, max(result.g, result.b)) > transmittanceEpsilon; crossing++)
+   {
+      BakeBvh::Hit hit;
+      hit.dist = remaining;
+      if (!bvh.Intersect(ro, direction, remaining, hit))
+         break;
+      if (!receiverSkipped && skipPartIndex != 0xffffffffu && hit.tri < scene.triPartIndex.size() && scene.triPartIndex[hit.tri] == skipPartIndex)
+      {
+         // Direct-light rays toward the back side of a receiver must cross that receiver once without
+         // self-shadowing; other parts (and later re-entry into the receiver) still occlude.
+         const float advance = hit.dist + stepEpsilon;
+         ro.x += direction.x * advance;
+         ro.y += direction.y * advance;
+         ro.z += direction.z * advance;
+         remaining -= advance;
+         receiverSkipped = true;
+         continue;
+      }
+      if (hit.dist <= stepEpsilon)
+      {
+         float hitNX, hitNY, hitNZ;
+         ShadingNormalAtHit(scene, hit, hitNX, hitNY, hitNZ);
+         if (direction.x * hitNX + direction.y * hitNY + direction.z * hitNZ >= 0.f)
+         {
+            ro.x += direction.x * stepEpsilon;
+            ro.y += direction.y * stepEpsilon;
+            ro.z += direction.z * stepEpsilon;
+            remaining -= stepEpsilon;
+            continue;
+         }
+      }
+
+      const HitTransmission crossingTransmission = TransmissionAtHit(scene, hit);
+      result.r *= crossingTransmission.r;
+      result.g *= crossingTransmission.g;
+      result.b *= crossingTransmission.b;
+      if (max(result.r, max(result.g, result.b)) <= transmittanceEpsilon)
+      {
+         result.r = result.g = result.b = 0.f;
+         return result;
+      }
+      const float advance = hit.dist + stepEpsilon;
+      ro.x += direction.x * advance;
+      ro.y += direction.y * advance;
+      ro.z += direction.z * advance;
+      remaining -= advance;
+   }
+   result.r = clamp(result.r, 0.f, 1.f);
+   result.g = clamp(result.g, 0.f, 1.f);
+   result.b = clamp(result.b, 0.f, 1.f);
+   return result;
 }
 
 BakeAOSample BakeEnvironmentAO::SampleAOAndBentNormal(const BakeScene &scene, const BakeBvh &bvh, const float x, const float y, const float z, const float nx, const float ny, const float nz,

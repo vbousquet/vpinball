@@ -41,6 +41,11 @@ public:
       BakeScene::MaterialData data;
       data.opacity = mat->m_fOpacity;
       data.opacityActive = mat->m_bOpacityActive;
+      data.transmission = mat->m_type == Material::MaterialType::PBR ? clamp(mat->m_fWrapLighting, 0.f, 1.f) : 0.f;
+      const vec3 base = convertColor(mat->m_cBase);
+      data.baseR = base.x;
+      data.baseG = base.y;
+      data.baseB = base.z;
       const int index = (int)m_scene.materials.size();
       m_scene.materials.push_back(data);
       m_materialMap[mat] = index;
@@ -63,12 +68,15 @@ public:
       const auto it = m_textureMap.find(tex);
       if (it != m_textureMap.end())
          return it->second;
-      std::shared_ptr<const BaseTexture> bitmap = Canonicalize(tex->GetRawBitmap(false, 0));
+      const std::shared_ptr<const BaseTexture> rawBitmap = tex->GetRawBitmap(false, 0);
+      const bool linearColor = rawBitmap != nullptr && BaseTexture::IsLinearFormat(rawBitmap->m_format);
+      std::shared_ptr<const BaseTexture> bitmap = Canonicalize(rawBitmap);
       if (bitmap == nullptr || bitmap->datac() == nullptr)
          return -1;
       BakeScene::TextureData data;
       data.bitmap = std::move(bitmap);
       data.alphaTestValue = tex->m_alphaTestValue;
+      data.linearColor = linearColor;
       const int index = (int)m_scene.textures.size();
       m_scene.textures.push_back(std::move(data));
       m_textureMap[tex] = index;
@@ -252,6 +260,18 @@ void ExtractPrimitive(Extractor &ex, Primitive *prim, const uint32_t key)
    {
       const float materialOpacity = material != nullptr && material->m_bOpacityActive ? material->m_fOpacity : 1.f;
       span.materialIndex = ex.AddMaterial(materialOpacity * primitiveOpacity, true);
+      if (material != nullptr)
+      {
+         const int sourceMaterial = ex.MaterialIndex(material);
+         if (sourceMaterial >= 0)
+         {
+            const float opacity = ex.m_scene.materials[span.materialIndex].opacity;
+            const bool opacityActive = ex.m_scene.materials[span.materialIndex].opacityActive;
+            ex.m_scene.materials[span.materialIndex] = ex.m_scene.materials[sourceMaterial];
+            ex.m_scene.materials[span.materialIndex].opacity = opacity;
+            ex.m_scene.materials[span.materialIndex].opacityActive = opacityActive;
+         }
+      }
    }
    else
       span.materialIndex = ex.MaterialIndex(material);
@@ -520,6 +540,11 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       case eItemLight: ExtractLight(ex, static_cast<Light *>(part), spaceTransform, key); break;
       default: break;
       }
+
+      const int ormTextureIndex = ex.TextureIndex(table->GetImage(props->m_szORMMap));
+      if (ormTextureIndex >= 0)
+         for (size_t span = partsBefore; span < scene->parts.size(); span++)
+            scene->parts[span].ormTextureIndex = ormTextureIndex;
 
       if (scene->parts.size() == partsBefore)
          scene->stats.skippedEmptyCount++;

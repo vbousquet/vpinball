@@ -149,6 +149,27 @@ BakeReceiverTexel MakeGroundTexel()
    return texel;
 }
 
+
+size_t PackedVis(const uint32_t x, const uint32_t y, const uint32_t width, const uint32_t slot, const uint32_t channel)
+{
+   return BakeDirectLighting::PackedVisibilityOffset(x, y, width, slot, channel);
+}
+
+int AddConstantTexture(BakeScene &scene, const uint8_t r, const uint8_t g, const uint8_t b, const uint8_t a)
+{
+   std::shared_ptr<BaseTexture> bitmap = BaseTexture::Create(1, 1, BaseTexture::RGBA);
+   uint8_t *data = static_cast<uint8_t *>(bitmap->data());
+   data[0] = r;
+   data[1] = g;
+   data[2] = b;
+   data[3] = a;
+   BakeScene::TextureData texture;
+   texture.bitmap = bitmap;
+   texture.linearColor = true;
+   scene.textures.push_back(texture);
+   return static_cast<int>(scene.textures.size()) - 1;
+}
+
 BakeScene MakeGroundScene()
 {
    BakeScene scene;
@@ -360,6 +381,124 @@ TEST_CASE("Bake direct light visibility kernel")
       REQUIRE(result.lightIds[0] == 1);
       CHECK(result.visibility[0] > 250);
    }
+
+   SUBCASE("transmissive red plastic produces a red spectral shadow")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 0.5f;
+      scene.materials[materialIndex].baseR = 1.f;
+      scene.materials[materialIndex].baseG = 0.f;
+      scene.materials[materialIndex].baseB = 0.f;
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] > 110);
+      CHECK(result.visibility[0] < 145);
+      CHECK(result.visibility[1] < 5);
+      CHECK(result.visibility[2] < 5);
+   }
+
+   SUBCASE("base texture tint and alpha holes control spectral transmission")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 0.75f;
+      scene.parts.back().baseTextureIndex = AddConstantTexture(scene, 255, 0, 0, 0);
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] > 250);
+      CHECK(result.visibility[1] > 250);
+      CHECK(result.visibility[2] > 250);
+   }
+
+   SUBCASE("the ORM alpha mask disables thin-sheet transmission")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 1.f;
+      scene.materials[materialIndex].baseR = 1.f;
+      scene.materials[materialIndex].baseG = 0.f;
+      scene.materials[materialIndex].baseB = 0.f;
+      scene.parts.back().ormTextureIndex = AddConstantTexture(scene, 255, 255, 255, 0);
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] < 5);
+      CHECK(result.visibility[1] < 5);
+      CHECK(result.visibility[2] < 5);
+   }
+
+   SUBCASE("stacked spectral plastics multiply their transmission")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, 8.f);
+      AppendHorizontalFloor(scene, 12.f);
+      REQUIRE(scene.parts.size() >= 3);
+      BakeScene::PartSpan &redPart = scene.parts[scene.parts.size() - 2];
+      BakeScene::PartSpan &greenPart = scene.parts[scene.parts.size() - 1];
+      scene.materials[redPart.materialIndex].transmission = 1.f;
+      scene.materials[redPart.materialIndex].baseR = 1.f;
+      scene.materials[redPart.materialIndex].baseG = 0.f;
+      scene.materials[redPart.materialIndex].baseB = 0.f;
+      scene.materials[greenPart.materialIndex].transmission = 1.f;
+      scene.materials[greenPart.materialIndex].baseR = 0.f;
+      scene.materials[greenPart.materialIndex].baseG = 1.f;
+      scene.materials[greenPart.materialIndex].baseB = 0.f;
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] < 5);
+      CHECK(result.visibility[1] < 5);
+      CHECK(result.visibility[2] < 5);
+   }
+
+   SUBCASE("base texture color tints covered transmission")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 0.5f;
+      scene.parts.back().baseTextureIndex = AddConstantTexture(scene, 255, 0, 0, 255);
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeSpectrum transmission = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      CHECK(transmission.r == doctest::Approx(0.5f).epsilon(1e-5));
+      CHECK(transmission.g == doctest::Approx(0.f).epsilon(1e-5));
+      CHECK(transmission.b == doctest::Approx(0.f).epsilon(1e-5));
+   }
+
+   SUBCASE("spectral transmission is direction symmetric")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 0.5f;
+      scene.materials[materialIndex].baseR = 1.f;
+      scene.materials[materialIndex].baseG = 0.25f;
+      scene.materials[materialIndex].baseB = 0.f;
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeSpectrum up = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      const BakeSpectrum down = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 20.f), Vertex3Ds(0.f, 0.f, -1.f), 20.f);
+      CHECK(up.r == doctest::Approx(0.5f).epsilon(1e-5));
+      CHECK(up.g == doctest::Approx(0.125f).epsilon(1e-5));
+      CHECK(up.b == doctest::Approx(0.f).epsilon(1e-5));
+      CHECK(down.r == doctest::Approx(up.r).epsilon(1e-6));
+      CHECK(down.g == doctest::Approx(up.g).epsilon(1e-6));
+      CHECK(down.b == doctest::Approx(up.b).epsilon(1e-6));
+   }
 }
 
 TEST_CASE("Bake direct light postprocess keeps slot records coherent")
@@ -382,11 +521,12 @@ TEST_CASE("Bake direct light postprocess keeps slot records coherent")
    }
 
    vector<uint8_t> indices(width * height * 4, 0);
-   vector<uint8_t> visibility(width * height * 4, 255);
-   for (int c = 0; c < 4; c++)
+   vector<uint8_t> visibility(width * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot, 255);
+   for (uint32_t slot = 0; slot < BakeDirectLighting::kSlotCount; slot++)
    {
-      indices[center * 4 + c] = static_cast<uint8_t>(c + 1);
-      visibility[center * 4 + c] = static_cast<uint8_t>(10 + c * 10);
+      indices[center * 4 + slot] = static_cast<uint8_t>(slot + 1);
+      for (uint32_t channel = 0; channel < BakeDirectLighting::kChannelCount; channel++)
+         visibility[PackedVis(3, 3, width, slot, channel)] = static_cast<uint8_t>(10 + slot * 40 + channel * 10);
    }
    BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 0, 2);
    const size_t padding = (1 + 1 * width) * 4;
@@ -394,10 +534,9 @@ TEST_CASE("Bake direct light postprocess keeps slot records coherent")
    CHECK(indices[padding + 1] == 2);
    CHECK(indices[padding + 2] == 3);
    CHECK(indices[padding + 3] == 4);
-   CHECK(visibility[padding + 0] == 10);
-   CHECK(visibility[padding + 1] == 20);
-   CHECK(visibility[padding + 2] == 30);
-   CHECK(visibility[padding + 3] == 40);
+   for (uint32_t slot = 0; slot < BakeDirectLighting::kSlotCount; slot++)
+      for (uint32_t channel = 0; channel < BakeDirectLighting::kChannelCount; channel++)
+         CHECK(visibility[PackedVis(1, 1, width, slot, channel)] == static_cast<uint8_t>(10 + slot * 40 + channel * 10));
 }
 
 TEST_CASE("Bake direct light denoise only mixes matching light slots")
@@ -417,20 +556,32 @@ TEST_CASE("Bake direct light denoise only mixes matching light slots")
    }
 
    vector<uint8_t> indices(width * height * 4, 0);
-   vector<uint8_t> visibility(width * height * 4, 255);
+   vector<uint8_t> visibility(width * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot, 255);
    indices[0] = 1;
-   visibility[0] = 10;
+   visibility[PackedVis(0, 0, width, 0, 0)] = 10;
+   visibility[PackedVis(0, 0, width, 0, 1)] = 20;
+   visibility[PackedVis(0, 0, width, 0, 2)] = 30;
    indices[4] = 2; // same slot, different light: must not be averaged into the center value
-   visibility[4] = 250;
+   visibility[PackedVis(1, 0, width, 0, 0)] = 250;
    BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 1, 0);
-   CHECK(visibility[0] == 10);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 0)] == 10);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 1)] == 20);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 2)] == 30);
 
    indices[4] = 1;
-   visibility[4] = 250;
-   visibility[0] = 10;
+   visibility[PackedVis(1, 0, width, 0, 0)] = 250;
+   visibility[PackedVis(1, 0, width, 0, 1)] = 240;
+   visibility[PackedVis(1, 0, width, 0, 2)] = 230;
+   visibility[PackedVis(0, 0, width, 0, 0)] = 10;
+   visibility[PackedVis(0, 0, width, 0, 1)] = 20;
+   visibility[PackedVis(0, 0, width, 0, 2)] = 30;
    BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 1, 0);
-   CHECK(visibility[0] > 10);
-   CHECK(visibility[0] < 250);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 0)] > 10);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 0)] < 250);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 1)] > 20);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 1)] < 240);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 2)] > 30);
+   CHECK(visibility[PackedVis(0, 0, width, 0, 2)] < 230);
 }
 
 TEST_CASE("Bake UV atlas and receiver rasterization")
@@ -643,6 +794,17 @@ TEST_CASE("Bake scene extraction")
    prim->m_mesh.m_vertices.push_back({ 5.f, 5.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
    prim->m_mesh.m_vertices.push_back({ -5.f, 5.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f });
    prim->m_mesh.m_indices.insert(prim->m_mesh.m_indices.end(), { 0, 1, 2, 0, 2, 3 });
+   Material *const plastic = new Material();
+   plastic->m_name = "BakePlastic";
+   plastic->m_type = Material::MaterialType::PBR;
+   plastic->m_fWrapLighting = 0.4f;
+   plastic->m_cBase = RGB(255, 0, 0);
+   table->AddMaterial(plastic);
+   prim->m_d.m_szMaterial = plastic->m_name;
+   Texture *const ormImage = table->ImportImage(GetAssetPath() / "test000-default-table-Ref.webp", "bake_orm_test"s);
+   REQUIRE(ormImage != nullptr);
+   prim->m_d.m_szORMMap = ormImage->GetName();
+
    table->AddPart(prim);
    prim->Release();
 
@@ -661,6 +823,12 @@ TEST_CASE("Bake scene extraction")
    CHECK(scene->renderVertices.size() == scene->vertices.size());
    const BakeScene::PartSpan &primSpan = scene->parts[0];
    REQUIRE(primSpan.vertexCount >= 4);
+   REQUIRE(primSpan.materialIndex >= 0);
+   CHECK(scene->materials[primSpan.materialIndex].transmission == doctest::Approx(0.4f));
+   CHECK(scene->materials[primSpan.materialIndex].baseR == doctest::Approx(1.f));
+   CHECK(scene->materials[primSpan.materialIndex].baseG == doctest::Approx(0.f));
+   CHECK(scene->materials[primSpan.materialIndex].baseB == doctest::Approx(0.f));
+   CHECK(primSpan.ormTextureIndex >= 0);
    // The test primitive sits at the origin with unit size and no rotation: identity object
    // transform, so the twin matches the authored mesh coordinates exactly.
    CHECK(scene->renderVertices[primSpan.firstVertex].x == doctest::Approx(-5.f));
@@ -676,6 +844,8 @@ TEST_CASE("Bake scene extraction")
    REQUIRE(materialIndex >= 0);
    CHECK(translucentScene->materials[materialIndex].opacityActive);
    CHECK(translucentScene->materials[materialIndex].opacity == doctest::Approx(0.25f));
+   CHECK(translucentScene->materials[materialIndex].transmission == doctest::Approx(0.4f));
+   CHECK(translucentScene->materials[materialIndex].baseR == doctest::Approx(1.f));
 
    prim->m_d.m_addBlend = true;
    const std::unique_ptr<BakeScene> additiveScene = BakeScene::Extract(table);

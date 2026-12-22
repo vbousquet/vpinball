@@ -131,7 +131,7 @@ void RendererInspectionModal::Render()
                   }
                   ImGui::EndCombo();
                }
-               ImGui::TextWrapped("Grayscale shows the same light-aware filtered visibility used for shading; dark blue is outside the light's baked influence.");
+               ImGui::TextWrapped("Color shows the same light-aware filtered spectral visibility used for shading; dark blue is outside the light's baked influence.");
             }
          }
 
@@ -156,7 +156,7 @@ void RendererInspectionModal::Render()
          {
             ImGui::TextUnformatted("Light assignment atlas");
             drawAtlas(bakeRuntime->GetLightAssignmentSampler());
-            ImGui::TextUnformatted("Raw per-slot visibility atlas (RGB: slots 1-3)");
+            ImGui::TextUnformatted("Raw packed visibility atlas (2x2 RGBA slots per receiver texel)");
             drawAtlas(bakeRuntime->GetLightVisibilitySampler());
          }
       }

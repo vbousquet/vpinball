@@ -115,7 +115,7 @@ struct BakeRuntime::BakeWork
       , bentSumsZ(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
       , counts(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
       , directLightIndices(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height * 4, 0)
-      , directLightVisibility(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height * 4, 255)
+      , directLightVisibility(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot, 255)
    {
       for (size_t i = 0; i < sums.size(); i++)
       {
@@ -462,7 +462,10 @@ void BakeDirectRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr
          continue;
       const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, surface.texels[pixel], pixel + 1, kSurfaceBias);
       memcpy(&work->directLightIndices[pixel * 4], result.lightIds, 4);
-      memcpy(&work->directLightVisibility[pixel * 4], result.visibility, 4);
+      for (uint32_t slot = 0; slot < BakeDirectLighting::kSlotCount; slot++)
+         for (uint32_t channel = 0; channel < BakeDirectLighting::kChannelCount; channel++)
+            work->directLightVisibility[BakeDirectLighting::PackedVisibilityOffset(x, y, surface.width, slot, channel)]
+               = result.visibility[slot * BakeDirectLighting::kChannelCount + channel];
       work->directLightRays.fetch_add(result.rays, std::memory_order_relaxed);
       if (result.lightIds[0] != 0)
          work->bakedLightTexels.fetch_add(1, std::memory_order_relaxed);
@@ -661,7 +664,7 @@ void BakeRuntime::PublishPreparedData()
    std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::RGBA);
    std::shared_ptr<BaseTexture> uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
    std::shared_ptr<BaseTexture> initialLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   std::shared_ptr<BaseTexture> initialLightVisibility = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   std::shared_ptr<BaseTexture> initialLightVisibility = BaseTexture::Create(width * 2, height * 2, BaseTexture::RGBA);
    if (initialAO == nullptr || uvTexture == nullptr || initialLightIndices == nullptr || initialLightVisibility == nullptr)
    {
       m_state = State::Error;
@@ -686,7 +689,7 @@ void BakeRuntime::PublishPreparedData()
    initialLightIndices->SetName("BakeAO.LightIndices"s);
    initialLightIndices->SetIsOpaque(true);
    m_lightIndexSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightIndices"s, initialLightIndices, true);
-   memset(initialLightVisibility->data(), 255, static_cast<size_t>(width) * height * 4);
+   memset(initialLightVisibility->data(), 255, static_cast<size_t>(width) * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot);
    initialLightVisibility->SetName("BakeAO.LightVisibility"s);
    initialLightVisibility->SetIsOpaque(true);
    m_lightVisibilitySampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightVisibility"s, initialLightVisibility, true);
@@ -819,7 +822,7 @@ void BakeRuntime::PublishCompletedBake()
    const uint32_t height = m_prepared->uv.height;
    std::shared_ptr<BaseTexture> finalTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
    std::shared_ptr<BaseTexture> finalLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   std::shared_ptr<BaseTexture> finalLightVisibility = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   std::shared_ptr<BaseTexture> finalLightVisibility = BaseTexture::Create(width * 2, height * 2, BaseTexture::RGBA);
    if (finalTexture == nullptr || finalLightIndices == nullptr || finalLightVisibility == nullptr)
    {
       m_state = State::Error;
@@ -832,7 +835,8 @@ void BakeRuntime::PublishCompletedBake()
    m_aoSampler->UpdateTexture(finalTexture, true);
    memcpy(finalLightIndices->data(), m_work->directLightIndices.data(), min(static_cast<size_t>(width) * height * 4, m_work->directLightIndices.size()));
    m_lightIndexSampler->UpdateTexture(finalLightIndices, true);
-   memcpy(finalLightVisibility->data(), m_work->directLightVisibility.data(), min(static_cast<size_t>(width) * height * 4, m_work->directLightVisibility.size()));
+   memcpy(finalLightVisibility->data(), m_work->directLightVisibility.data(),
+      min(static_cast<size_t>(width) * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot, m_work->directLightVisibility.size()));
    m_lightVisibilitySampler->UpdateTexture(finalLightVisibility, true);
 
    m_lightLookup.clear();
