@@ -124,6 +124,9 @@ public:
    // This actually regenerate the mesh
    void GetEditorWireframe(vector<Vertex2D> &edges);
 
+   // Fills 'verts'/'indices' with the transformed render mesh, for bake scene extraction.
+   void ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indices);
+
 private:
    void AddHitEdge(class PhysicsEngine *physics, ankerl::unordered_dense::set<std::pair<unsigned, unsigned>> &addedEdges, const unsigned i, const unsigned j, const bool isUI);
    void SetupHitObject(class PhysicsEngine *physics, HitObject *obj, const bool isUI);

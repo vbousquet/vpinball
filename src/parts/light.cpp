@@ -567,10 +567,19 @@ void Light::Render(const unsigned int renderMask)
          mat.m_fGlossyImageLerp = 1.0f;
          mat.m_fThickness = 0.05f;
          mat.m_cClearcoat = 0;
+         std::shared_ptr<MeshBuffer> socketMesh = m_bulbSocketMeshBuffer;
+         uint32_t socketIndexCount = bulbSocketNumFaces;
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            socketIndexCount = bakeMesh->m_ib->m_count;
+            socketMesh = std::move(bakeMesh);
+         }
          m_renderer->m_renderDevice->ResetRenderState();
-         m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_without_texture, mat);
+         m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(m_renderer->GetBakeTechnique(ShaderTechnique::basic_without_texture, socketMesh), mat);
          m_renderer->m_renderDevice->m_basicShader->SetMaterial(&mat, false);
-         m_renderer->m_renderDevice->DrawMesh(m_renderer->m_renderDevice->m_basicShader, false, m_boundingSphereCenter, m_d.m_depthBias, m_bulbSocketMeshBuffer, RenderDevice::TRIANGLELIST, 0, bulbSocketNumFaces);
+         m_renderer->BindBakeShading(socketMesh);
+         m_renderer->m_renderDevice->DrawMesh(
+            m_renderer->m_renderDevice->m_basicShader, false, m_boundingSphereCenter, m_d.m_depthBias, socketMesh, RenderDevice::TRIANGLELIST, 0, socketIndexCount);
       }
       if ((!isDynamicOnly && m_d.m_staticBulbMesh) || (!isStaticOnly && !m_d.m_staticBulbMesh))
       {

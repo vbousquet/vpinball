@@ -4,7 +4,13 @@
 // normal and emission maps are bound on the base UVs even for untextured materials.
 
 $input a_position, a_normal, a_texcoord0
+#ifdef BAKE_UV
+    $input a_texcoord1
+#endif
 $output v_worldPos, v_tablePos, v_normal, v_texcoord0
+#ifdef BAKE_UV
+    $output v_bakeUV
+#endif
 #ifdef STEREO
     $output v_eye
 #endif
@@ -64,4 +70,7 @@ void main()
     vec3 wpos_rel = tpos.xyz - cCameraPosWorld;
     gl_Position = mul(mRotViewProj, vec4(wpos_rel, 1.0));
     v_texcoord0 = a_texcoord0;
+    #ifdef BAKE_UV
+        v_bakeUV = a_texcoord1;
+    #endif
 }

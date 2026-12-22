@@ -93,6 +93,9 @@ public:
 
    SpinnerData m_d;
 
+   // Fills 'verts'/'indices' with the visible static bracket mesh, for bake scene extraction.
+   void ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices);
+
 private:
    void UpdatePlate(Vertex3D_NoTex2 * const vertBuffer);
 

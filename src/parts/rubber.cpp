@@ -612,6 +612,14 @@ void Rubber::Render(const unsigned int renderMask)
    RenderMeshDesc body;
    body.mesh = m_meshBuffer;
    body.indexCount = m_numIndices;
+   if (!isUIPass)
+   {
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+      {
+         body.mesh = std::move(bakeMesh);
+         body.indexCount = 0;
+      }
+   }
    body.sortCenter = m_boundingSphereCenter;
    body.uiEdgeMesh = &m_meshEdgeBuffer;
    body.edgeMode = UIEdgeMode::Quads;
@@ -1207,6 +1215,21 @@ void Rubber::GenerateMesh(const int _accuracy, const bool createHitShape) //!! h
 
    delete[] rgvLocal;
    delete[] middlePoints;
+}
+
+void Rubber::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<WORD> &indices)
+{
+   verts.clear();
+   indices.clear();
+   GenerateMesh();
+   if (m_numVertices == 0 || m_numIndices == 0)
+      return;
+   // GenerateMesh output is object-space; the render path bakes rotation/height into vertices in UpdateRubber.
+   const vector<Vertex3D_NoTex2> objectSpaceVertices = m_vertices;
+   UpdateRubber(false, m_d.m_height);
+   verts = m_vertices;
+   m_vertices = objectSpaceVertices;
+   indices = m_ringIndices;
 }
 
 void Rubber::UpdateRubber(const bool updateVB, const float height)

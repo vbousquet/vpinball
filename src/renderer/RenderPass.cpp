@@ -130,8 +130,19 @@ void RenderPass::SortCommands()
          // Light inserts are opaque but are coplanar overlays that must be drawn after the surface they sit on (e.g. the playfield).
          // This only matters without static prepass (editor views, VR, MSAA, ...), where the surface shares this pass with them. With a
          // static prepass they are not marked, as the dynamic parts must be drawn over them (kicker cups, ...), like in previous versions.
-         if (r1->IsAfterOpaques() != r2->IsAfterOpaques())
-            return r2->IsAfterOpaques();
+         // Bake inspection overlays are also coplanar overlays: they must sort after regular opaque geometry (so its depth
+         // can mask them) but before insert lightmaps.
+         const auto isBakeOverlay = [](const RenderCommand* r)
+         {
+            const ShaderTechnique t = r->GetShaderState()->GetTechnique();
+            return t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao || t == ShaderTechnique::bake_bent_normal;
+         };
+         const bool bake1 = isBakeOverlay(r1);
+         const bool bake2 = isBakeOverlay(r2);
+         const int overlayOrder1 = r1->IsAfterOpaques() ? 2 : (bake1 ? 1 : 0);
+         const int overlayOrder2 = r2->IsAfterOpaques() ? 2 : (bake2 ? 1 : 0);
+         if (overlayOrder1 != overlayOrder2)
+            return overlayOrder1 < overlayOrder2;
 
          // HACKY: if marked with a very high depthbias, render them first. This is needed to avoid breaking playfield rendering of old table
          // since before 10.8, playfield was always rendered before all other parts, with alpha testing and depth writing.

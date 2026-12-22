@@ -18,6 +18,7 @@ public:
    unsigned int GetOffset() const { return m_offset; }
    unsigned int GetVertexOffset() const { return m_vertexOffset; }
    bool IsSharedBuffer() const;
+   VertexFormat GetVertexFormat() const { return m_vertexFormat; }
 
    // Initial loading (before creation) or updating (for dynamic buffers only)
    template <typename T> void Lock(T*& data, const unsigned int offset = 0, const unsigned int size = 0) { LockUntyped((void*&) data, offset, size); }

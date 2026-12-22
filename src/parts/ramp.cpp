@@ -830,6 +830,14 @@ void Ramp::Render(const unsigned int renderMask)
       RenderMeshDesc body;
       body.mesh = m_meshBuffer;
       body.indexCount = m_numIndices;
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            body.mesh = std::move(bakeMesh);
+            body.indexCount = 0;
+         }
+      }
       body.sortCenter = m_boundingSphereCenter;
       body.depthBias = m_d.m_depthBias;
       body.uiEdgeMesh = &m_meshEdgeBuffer;
@@ -890,6 +898,29 @@ void Ramp::Render(const unsigned int renderMask)
 
       RenderMeshDesc leftWall = rightWall;
       leftWall.startIndex = floorIndexCount * 2;
+
+      // Bake-aware copies are standalone meshes (no shared-index slicing): reset the ranges when substituted
+      if (!isUIPass)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            floor.mesh = std::move(bakeMesh);
+            floor.startIndex = 0;
+            floor.indexCount = 0;
+         }
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 1))
+         {
+            rightWall.mesh = std::move(bakeMesh);
+            rightWall.startIndex = 0;
+            rightWall.indexCount = 0;
+         }
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 2))
+         {
+            leftWall.mesh = std::move(bakeMesh);
+            leftWall.startIndex = 0;
+            leftWall.indexCount = 0;
+         }
+      }
 
       VisualMaterial material;
       VisualMaterial wallsMaterial;
@@ -2232,6 +2263,128 @@ void Ramp::GenerateRampMesh(Vertex3D_NoTex2 **meshBuf)
    delete[] rgvLocal;
    delete[] rgheight;
    delete[] rgratio;
+}
+
+void Ramp::ExtractRenderMesh(vector<ExtractedSection> &sections)
+{
+   sections.clear();
+
+   // Mesh generation uses temporary mutable render state. In particular, PrepareHabitrail
+   // multiplies the vertex/index counts when assembling duplicated wires, while extraction needs
+   // one base wire mesh before applying the same duplication locally. Snapshot and restore that
+   // state so extracting a bake can never change subsequent rendering.
+   const int savedRampVertex = m_rampVertex;
+   const int savedNumVertices = m_numVertices;
+   const int savedNumIndices = m_numIndices;
+   const vector<WORD> savedMeshIndices = m_meshIndices;
+   Vertex3D_NoTex2 *const savedVertBuffer = m_vertBuffer;
+   Vertex3D_NoTex2 *const savedVertBuffer2 = m_vertBuffer2;
+   m_vertBuffer = nullptr;
+   m_vertBuffer2 = nullptr;
+   const auto restoreState = [&]()
+   {
+      delete[] m_vertBuffer;
+      delete[] m_vertBuffer2;
+      m_vertBuffer = savedVertBuffer;
+      m_vertBuffer2 = savedVertBuffer2;
+      m_rampVertex = savedRampVertex;
+      m_numVertices = savedNumVertices;
+      m_numIndices = savedNumIndices;
+      m_meshIndices = savedMeshIndices;
+   };
+
+   if (IsHabitrail())
+   {
+      // Wire mesh assembly replicating PrepareHabitrail: GenerateWireMesh produces one or two
+      // wire tube meshes along the ramp spline, and the per-type assembly duplicates them with
+      // height offsets (lower wires raised 3 units, upper wires at half the wire distance).
+      Vertex3D_NoTex2 *wire1 = nullptr, *wire2 = nullptr;
+      GenerateWireMesh(&wire1, &wire2);
+      if (m_numIndices == 0 || wire1 == nullptr)
+      {
+         delete[] wire1;
+         delete[] wire2;
+         restoreState();
+         return;
+      }
+      int copies;
+      if (m_d.m_type == RampType1Wire)
+         copies = 1;
+      else if (m_d.m_type == RampType2Wire)
+         copies = 2;
+      else if (m_d.m_type == RampType4Wire)
+         copies = 4;
+      else
+         copies = 3; // RampType3WireLeft/Right
+      ExtractedSection wireSection;
+      wireSection.ordinal = 0;
+      vector<Vertex3D_NoTex2> &verts = wireSection.verts;
+      vector<WORD> &indices = wireSection.indices;
+      verts.resize(m_numVertices * copies);
+      for (int c = 0; c < copies; c++)
+      {
+         const Vertex3D_NoTex2 *src;
+         if (m_d.m_type == RampType1Wire)
+            src = wire1;
+         else if (c < 2)
+            src = (c == 0) ? wire1 : wire2;
+         else if (m_d.m_type == RampType4Wire)
+            src = (c == 2) ? wire1 : wire2;
+         else // 3-wire: the upper wire is wire2 for left, wire1 for right
+            src = (m_d.m_type == RampType3WireLeft) ? wire2 : wire1;
+         memcpy(verts.data() + c * m_numVertices, src, m_numVertices * sizeof(Vertex3D_NoTex2));
+         for (int i = 0; i < m_numVertices; i++)
+         {
+            Vertex3D_NoTex2 &v = verts[c * m_numVertices + i];
+            if (c < 2)
+            {
+               if (m_d.m_type != RampType1Wire)
+                  v.z += 3.0f; // lower wires: the ball runs on a flat ramp physically (the 1-wire variant is not raised)
+            }
+            else
+               v.z += m_d.m_wireDistanceY * 0.5f; // upper wires
+         }
+         for (int i = 0; i < m_numIndices; i++)
+            indices.push_back(m_meshIndices[i] + (WORD)(c * m_numVertices));
+      }
+      delete[] wire1;
+      delete[] wire2;
+      if (!wireSection.indices.empty())
+         sections.push_back(std::move(wireSection));
+      restoreState();
+      return;
+   }
+
+   Vertex3D_NoTex2 *buf = nullptr;
+   GenerateRampMesh(&buf);
+   if (buf == nullptr || m_numIndices == 0)
+   {
+      delete[] buf;
+      restoreState();
+      return;
+   }
+   const unsigned int floorIndexCount = (m_rampVertex - 1) * 6;
+   const bool hasWalls = m_d.m_leftwallheightvisible != 0.f || m_d.m_rightwallheightvisible != 0.f;
+   // Buffer layout: floor vertices, then right wall, then left wall; index sections reference
+   // them in the same order, sliced per visibility as the renderer does. Each draw-time section
+   // becomes one extraction span with indices rebased to its own vertex range.
+   const size_t sectionVerts = (size_t)m_numVertices;
+   for (int section = 0; section < (hasWalls ? 3 : 1); section++)
+   {
+      if (section == 1 && m_d.m_rightwallheightvisible == 0.f)
+         continue;
+      if (section == 2 && m_d.m_leftwallheightvisible == 0.f)
+         continue;
+      ExtractedSection out;
+      out.ordinal = section;
+      out.verts.assign(buf + section * sectionVerts, buf + (section + 1) * sectionVerts);
+      const WORD rebase = (WORD)(section * sectionVerts);
+      for (unsigned int i = 0; i < floorIndexCount; i++)
+         out.indices.push_back(m_meshIndices[section * floorIndexCount + i] - rebase);
+      sections.push_back(std::move(out));
+   }
+   delete[] buf;
+   restoreState();
 }
 
 void Ramp::GenerateVertexBuffer()

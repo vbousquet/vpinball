@@ -104,6 +104,9 @@ public:
    // height: dividing it by this reference gives the vertical mesh scale for each gate type.
    static float GetReferenceHeight(GateType type);
 
+   // Fills 'verts'/'indices' with the visible static bracket mesh, for bake scene extraction.
+   void ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices);
+
    // V10_9 bracket side plate colliders (fractions of the bracket scale): height range relative to the axle
    static constexpr float kBracketBelowAxle = 0.050f;
    static constexpr float kBracketAboveAxle = 0.088f;
