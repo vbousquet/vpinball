@@ -1802,7 +1802,9 @@ void Renderer::BindBakeShading(const std::shared_ptr<MeshBuffer>& mesh) const
       shader->SetTexture(ShaderUniform::tex_bake_light_occlusion, m_bakeRuntime->GetLightVisibilitySampler());
    }
    shader->SetVector(ShaderUniform::u_bakeParams, clamp(m_table->m_AOScale, 0.f, 1.f), 0.f, 0.f, 1.f);
-   shader->SetVector(ShaderUniform::u_bakeLightParams, 4.f, hasLightBake ? 1.f : 0.f, 0.f, 0.f);
+   const float bakeWidth = hasLightBake ? static_cast<float>(m_bakeRuntime->GetLightIndexSampler()->GetWidth()) : 0.f;
+   const float bakeHeight = hasLightBake ? static_cast<float>(m_bakeRuntime->GetLightIndexSampler()->GetHeight()) : 0.f;
+   shader->SetVector(ShaderUniform::u_bakeLightParams, 4.f, hasLightBake ? 1.f : 0.f, bakeWidth, bakeHeight);
    shader->SetMatrix(ShaderUniform::u_bakeNormalMatrix, normalMatrix);
 #endif
 }
@@ -2042,7 +2044,8 @@ void Renderer::Render3DScene()
    // The bake runtime consumes the initialized rest-pose table state. Baking also runs when a bake
    // inspection mode is active, independently of the selected ambient-occlusion mode.
    const InfoMode infoMode = g_pplayer != nullptr ? g_pplayer->GetInfoMode() : IF_NONE;
-   const bool bakeRequested = GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO || infoMode == IF_BAKE_BENT_NORMAL;
+   const bool bakeRequested = GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO || infoMode == IF_BAKE_BENT_NORMAL
+      || infoMode == IF_BAKE_DIRECT_LIGHT || infoMode == IF_BAKE_DIRECT_SLOTS;
    m_bakeRuntime->Update(m_table, bakeRequested);
    const bool bakeComplete = m_bakeRuntime->GetStatus().state == BakeRuntime::State::Complete;
    // Environment shading is composited into the accumulated static prerender. Since the bake is

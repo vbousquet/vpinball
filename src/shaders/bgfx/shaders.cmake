@@ -52,6 +52,7 @@ set(SHADER_DEPS
    "${SRC_DIR}/bgfx_compute.sh"
    "${SRC_DIR}/common.sh"
    "${SRC_DIR}/material.sh"
+   "${SRC_DIR}/bake_direct.sh"
    "${SRC_DIR}/ball_shadows.sh"
    "${SRC_DIR}/SMAA.sh"
    "${SRC_DIR}/SMAA.hlsl"
@@ -161,6 +162,10 @@ function(group_basic)
    process_shader(basic "fs_bake.sc" "fs_bake_ao_st_" "fragment" "BAKE_AO" "STEREO")
    process_shader(basic "fs_bake.sc" "fs_bake_bent_normal_" "fragment" "BAKE_BENT_NORMAL")
    process_shader(basic "fs_bake.sc" "fs_bake_bent_normal_st_" "fragment" "BAKE_BENT_NORMAL" "STEREO")
+   process_shader(basic "fs_bake.sc" "fs_bake_direct_light_" "fragment" "BAKE_DIRECT_LIGHT")
+   process_shader(basic "fs_bake.sc" "fs_bake_direct_light_st_" "fragment" "BAKE_DIRECT_LIGHT" "STEREO")
+   process_shader(basic "fs_bake.sc" "fs_bake_direct_slots_" "fragment" "BAKE_DIRECT_SLOTS")
+   process_shader(basic "fs_bake.sc" "fs_bake_direct_slots_st_" "fragment" "BAKE_DIRECT_SLOTS" "STEREO")
    foreach(variant2 CLIP NOCLIP)
       string(TOLOWER "${variant2}" variant2_lower)
       foreach(k 0 1)

@@ -66,6 +66,8 @@ enum InfoMode
    IF_BAKE_UV,
    IF_BAKE_AO,
    IF_BAKE_BENT_NORMAL,
+   IF_BAKE_DIRECT_LIGHT,
+   IF_BAKE_DIRECT_SLOTS,
    IF_INVALID
 };
 
@@ -360,6 +362,7 @@ public:
    LiveUI *m_liveUI = nullptr;
    InfoMode m_infoMode = IF_NONE;
    unsigned int m_infoProbeIndex = 0;
+   int m_infoBakeLightIndex = 0;
 #pragma endregion
 
 

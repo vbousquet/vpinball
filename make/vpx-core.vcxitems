@@ -1377,6 +1377,9 @@
     <None Include="$(SolutionDir)/../../src/scripts/zac1.vbs" />
     <None Include="$(SolutionDir)/../../src/scripts/zac2.vbs" />
     <None Include="$(SolutionDir)/../../src/scripts/zacproto.vbs" />
+    <None Include="$(SolutionDir)/../../src/shaders/bgfx/bake_direct.sh">
+      <FileType>Document</FileType>
+    </None>
     <None Include="$(SolutionDir)/../../src/shaders/bgfx/ball_shadows.sh">
       <FileType>Document</FileType>
     </None>

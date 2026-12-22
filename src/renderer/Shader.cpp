@@ -243,6 +243,8 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(bake_uv),
    SHADER_TECHNIQUE(bake_ao),
    SHADER_TECHNIQUE(bake_bent_normal),
+   SHADER_TECHNIQUE(bake_direct_light),
+   SHADER_TECHNIQUE(bake_direct_slots),
    // Bake-aware basic material variants: same shading as the base techniques, plus baked
    // environment occlusion/bent normals sampled in the bake atlas through the receiver UVs
    SHADER_TECHNIQUE(basic_with_texture_bake),
@@ -339,7 +341,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, mirrorNormal_factor, 1),
    SHADER_UNIFORM(ShaderUniformType::Bool, objectSpaceNormalMap, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeParams, 1), // BGFX bake data: x AO strength, w shading enable
-   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeLightParams, 1), // BGFX bake data: x direct light slot count, y direct light occlusion enable
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeLightParams, 1), // BGFX bake data: x direct light slot count, y direct light occlusion enable, zw atlas dimensions
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_bakeNormalMatrix, 1), // BGFX bake data: rotation from playfield space to the shading frame for baked bent normals
    SHADER_SAMPLER(tex_base_color, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // base texture
    SHADER_SAMPLER(tex_bake_atlas, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas
@@ -1529,6 +1531,7 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_notex),
       // Bake data and inspection shaders
       BGFX_EMBEDDED_SHADER_ST(vs_bake), BGFX_EMBEDDED_SHADER_ST(fs_bake_uv), BGFX_EMBEDDED_SHADER_ST(fs_bake_ao), BGFX_EMBEDDED_SHADER_ST(fs_bake_bent_normal),
+      BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_light), BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_slots),
       // Bake-aware basic material shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_noat),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_notex_noat),
@@ -1613,6 +1616,8 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::bake_uv, STEREO(vs_bake), STEREO(fs_bake_uv));
       loadProgram(embeddedShaders, ShaderTechnique::bake_ao, STEREO(vs_bake), STEREO(fs_bake_ao));
       loadProgram(embeddedShaders, ShaderTechnique::bake_bent_normal, STEREO(vs_bake), STEREO(fs_bake_bent_normal));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_direct_light, STEREO(vs_bake), STEREO(fs_bake_direct_light));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_direct_slots, STEREO(vs_bake), STEREO(fs_bake_direct_slots));
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_bake, STEREO(vs_basic_bake_tex_noclip), STEREO(fs_basic_bake_tex_noat_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at_bake, STEREO(vs_basic_bake_tex_noclip), STEREO(fs_basic_bake_tex_at_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::basic_without_texture_bake, STEREO(vs_basic_bake_notex_noclip), STEREO(fs_basic_bake_notex_noat_noclip));

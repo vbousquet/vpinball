@@ -189,13 +189,13 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
   - Slot visibility is slot-aware denoised (channels are only mixed when neighboring texels assign them to the same light) and dilated as one coherent index/visibility record.
 
 - **Runtime and shading**
-  - The bake publishes two RGBA8 atlas textures: per-texel light slot indices and matching per-slot visibility. They are point sampled because neighboring texels can assign slots independently.
-  - The Forward+ light record carries the bake light index + 1 in its previously unused alpha component. The PBR shader compares the clustered light against the four texel slots and multiplies that light's radiance by the baked visibility before diffuse, thin-surface transmission, and GGX specular evaluation.
+  - The bake publishes two RGBA8 atlas textures: per-texel light slot indices and matching per-slot visibility. Since neighboring texels can assign their four slots independently, shading performs light-aware bilinear reconstruction: it gathers the 2×2 corner texels, matches the evaluated light independently in each texel, and interpolates only the matched visibilities. A missing slot keeps the truncation fallback of unshadowed light.
+  - The Forward+ light record carries the bake light index + 1 in its previously unused alpha component. The PBR shader compares the clustered light against the four corner-texel slots and multiplies that light's radiance by the reconstructed visibility before diffuse, thin-surface transmission, and GGX specular evaluation.
   - Light color, intensity, fading, flashing, and incandescent tint remain fully dynamic because the bake stores only occlusion.
   - Runtime light positions are now transformed into playfield space in the Forward+ list, matching the bake extraction for parts authored in nested reference spaces.
   - A light whose runtime position no longer matches its baked position is detached from the baked visibility lookup rather than applying a stale shadow. This is a safety net only; animated-position lights remain outside the baked-light model.
   - The CPU direct-light kernel runs on the bake worker pool for both environment engines. When the GPU environment bake is active, environment and direct-light occlusion are therefore computed concurrently on GPU and CPU.
-  - Renderer inspection reports baked light count, covered texels, truncated texels, and direct-light ray count.
+  - Renderer inspection reports baked light count, covered texels, truncated texels, and direct-light ray count. It also exposes a per-light direct-light visibility overlay with a baked-light selector, a colorized slot-assignment overlay, and atlas previews. The visibility overlay uses the same light-aware filtered reconstruction as shading, with dark blue marking texels outside the selected light's baked influence.
 
 ### Deliberately excluded for this step
 
@@ -209,8 +209,8 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - `tests/parts/test-light.cpp` covers PBR light extraction positions, color, intensity, falloff, and emitter radius.
 - Focused direct-light doctest run: **3/3 test cases passed** (29 assertions).
 - `bash .devin/scripts/dev.sh build`: Debug_BGFX x64 application, plugins, and test binary build successfully, including all PBR bake shader variants.
-- Non-interactive doctest run: **332/332 test cases passed**, 17 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
-- Render doctest run for `Baked AO GPU engine smoke [render]`: **1/1 test case passed**. The end-to-end run reaches bake completion, extracts the table's PBR lights, and verifies that runtime lights still match their baked positions and owner keys. The captured render shows the expected localized direct-light shadows under the lane guides.
+- Non-interactive doctest run: **332/332 test cases passed**, 18 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
+- Bake render doctest run: **3/3 test cases passed** (30 assertions). The end-to-end runs reach bake completion, extract the table's PBR lights, verify that runtime lights still match their baked positions and owner keys, and validate the direct-light inspection overlay signature (blueRatio 0.383247, brightGrayRatio 0.01803). The captured render shows smooth localized direct-light shadows under the lane guides. CPU/GPU render comparison: mean absolute difference 0.741161, large-difference ratio 8.03755e-06.
 - `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
 
 ## Progress log
@@ -220,3 +220,4 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - 2026-12-22: step 2 completed: direct-light thin-surface transmission, transmission authoring, stock/test/docs plastic material curation, conversion regression coverage, build/test/format validation.
 - 2026-12-22: step 3 completed: asynchronous static environment occlusion/bent-normal baking, CPU/GPU bake engines, second-UV receiver sampling, basic/PBR shading integration, live inspection UI, focused regression coverage, and build/test validation including the GPU compute comparison tests.
 - 2026-12-22: step 4 completed: baked scalar visibility for the four strongest static PBR lights per receiver texel, spherical-emitter penumbra integration, neutral translucent occlusion, slot-aware postprocessing, Forward+ runtime modulation with dynamic light state, bake diagnostics, regression coverage, and end-to-end render validation.
+- 2026-12-22: step 4 refined: direct-light occlusion reconstruction changed from point sampling to light-aware bilinear filtering, and renderer inspection gained per-light visibility/slot-assignment overlays, light selection, atlas previews, and an end-to-end overlay render smoke test.

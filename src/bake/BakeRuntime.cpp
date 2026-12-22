@@ -31,6 +31,48 @@ constexpr float kMaxRayDistance = 2000.f;
 
 double SecondsSince(const Clock::time_point &start) { return std::chrono::duration<double>(Clock::now() - start).count(); }
 
+// Colorized diagnostic encoding of the light-index atlas: hue identifies the first occupied slot's
+// light, brightness the number of occupied slots. The raw index bytes are too dark to inspect as an image.
+void EncodeLightAssignmentPreview(const uint8_t *indices, const size_t pixelCount, uint8_t *dst)
+{
+   for (size_t pixel = 0; pixel < pixelCount; pixel++)
+   {
+      const uint8_t *const slots = indices + pixel * 4;
+      int firstLight = 0;
+      int occupied = 0;
+      for (int slot = 0; slot < 4; slot++)
+      {
+         if (slots[slot] == 0)
+            continue;
+         if (firstLight == 0)
+            firstLight = slots[slot];
+         occupied++;
+      }
+      if (firstLight == 0)
+      {
+         dst[pixel * 4 + 0] = 0;
+         dst[pixel * 4 + 1] = 0;
+         dst[pixel * 4 + 2] = 0;
+         dst[pixel * 4 + 3] = 255;
+         continue;
+      }
+      const float hue = static_cast<float>(firstLight) * 0.61803398875f - floorf(static_cast<float>(firstLight) * 0.61803398875f);
+      const float brightness = 0.35f + 0.65f * static_cast<float>(occupied) * 0.25f;
+      const auto hueChannel = [hue](const float offset)
+      {
+         const float v = fmodf(hue * 6.f + offset, 6.f);
+         return clamp(fabsf(v - 3.f) - 1.f, 0.f, 1.f);
+      };
+      const float r = hueChannel(0.f);
+      const float g = hueChannel(4.f);
+      const float b = hueChannel(2.f);
+      dst[pixel * 4 + 0] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(r * brightness * 255.f)), 0, 255));
+      dst[pixel * 4 + 1] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(g * brightness * 255.f)), 0, 255));
+      dst[pixel * 4 + 2] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(b * brightness * 255.f)), 0, 255));
+      dst[pixel * 4 + 3] = 255;
+   }
+}
+
 } // namespace
 
 struct BakeRuntime::PreparedData
@@ -509,6 +551,7 @@ void BakeRuntime::Invalidate()
    m_uvSampler = nullptr;
    m_lightIndexSampler = nullptr;
    m_lightVisibilitySampler = nullptr;
+   m_lightAssignmentSampler = nullptr;
    m_lightLookup.clear();
    m_pendingRenderMeshes.clear();
    m_renderMeshes.clear();
@@ -700,6 +743,11 @@ void BakeRuntime::StartBake()
       m_status.extractionSeconds = m_prepared->extractionSeconds;
       m_status.prepareSeconds = m_prepared->prepareSeconds;
       m_status.progress = 0.f;
+      m_status.bakedLightCount = static_cast<uint32_t>(m_prepared->scene->lights.size());
+      auto bakedLightNames = std::make_shared<vector<string>>();
+      for (const BakeScene::LightEntry &light : m_prepared->scene->lights)
+         bakedLightNames->push_back(light.name);
+      m_status.bakedLightNames = std::move(bakedLightNames);
    }
 
    std::shared_ptr<BakeWork> work = m_work;
@@ -917,11 +965,16 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
    }
 }
 
-void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, const float aoScale)
+void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, const float aoScale, const int bakeLightIndex)
 {
 #if defined(ENABLE_BGFX)
-   if (mode == OverlayMode::None || renderDevice == nullptr || m_meshBuffer == nullptr || (mode != OverlayMode::UV && m_aoSampler == nullptr)
-      || (mode == OverlayMode::UV && m_uvSampler == nullptr) || (m_state != State::Baking && m_state != State::Complete))
+   const bool directOverlay = mode == OverlayMode::DirectLightVisibility || mode == OverlayMode::DirectLightSlots;
+   bool hasNeededData = m_aoSampler != nullptr;
+   if (mode == OverlayMode::UV)
+      hasNeededData = m_uvSampler != nullptr;
+   else if (directOverlay)
+      hasNeededData = m_lightIndexSampler != nullptr && m_lightVisibilitySampler != nullptr;
+   if (mode == OverlayMode::None || renderDevice == nullptr || m_meshBuffer == nullptr || !hasNeededData || (m_state != State::Baking && m_state != State::Complete))
       return;
 
    renderDevice->ResetRenderState();
@@ -930,16 +983,35 @@ void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, con
    renderDevice->SetRenderState(RenderState::ZWRITEENABLE, RenderState::RS_FALSE);
    renderDevice->SetRenderState(RenderState::ZFUNC, RenderState::Z_LESSEQUAL);
    renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
-   const ShaderTechnique technique = mode == OverlayMode::UV ? ShaderTechnique::bake_uv : mode == OverlayMode::BentNormal ? ShaderTechnique::bake_bent_normal : ShaderTechnique::bake_ao;
+   ShaderTechnique technique = ShaderTechnique::bake_ao;
+   if (mode == OverlayMode::UV)
+      technique = ShaderTechnique::bake_uv;
+   else if (mode == OverlayMode::BentNormal)
+      technique = ShaderTechnique::bake_bent_normal;
+   else if (mode == OverlayMode::DirectLightVisibility)
+      technique = ShaderTechnique::bake_direct_light;
+   else if (mode == OverlayMode::DirectLightSlots)
+      technique = ShaderTechnique::bake_direct_slots;
 
    Shader *const shader = renderDevice->m_basicShader;
    shader->SetTechnique(technique);
-   shader->SetVector(ShaderUniform::u_bakeParams, clamp(aoScale, 0.f, 1.f), 0.00004f, 0.f, 0.f);
-   shader->SetTexture(
-      ShaderUniform::tex_bake_atlas, mode == OverlayMode::UV ? m_uvSampler : m_aoSampler, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   shader->SetVector(ShaderUniform::u_bakeParams, clamp(aoScale, 0.f, 1.f), 0.00004f, static_cast<float>(max(0, bakeLightIndex) + 1), 0.f);
+   const float atlasWidth = m_lightIndexSampler != nullptr ? static_cast<float>(m_lightIndexSampler->GetWidth()) : 0.f;
+   const float atlasHeight = m_lightIndexSampler != nullptr ? static_cast<float>(m_lightIndexSampler->GetHeight()) : 0.f;
+   shader->SetVector(ShaderUniform::u_bakeLightParams, 4.f, directOverlay ? 1.f : 0.f, atlasWidth, atlasHeight);
+   const std::shared_ptr<Sampler> atlas = mode == OverlayMode::UV ? m_uvSampler : m_aoSampler;
+   if (atlas != nullptr)
+      shader->SetTexture(ShaderUniform::tex_bake_atlas, atlas, SamplerFilter::SF_BILINEAR, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP);
+   if (directOverlay)
+   {
+      shader->SetTexture(ShaderUniform::tex_bake_light_indices, m_lightIndexSampler);
+      shader->SetTexture(ShaderUniform::tex_bake_light_occlusion, m_lightVisibilitySampler);
+   }
    static constexpr Vertex3Ds center(0.f, 0.f, 0.f);
    renderDevice->DrawMesh(shader, false, center, 0.f, m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_meshBuffer->m_ib->m_count);
    shader->SetTextureNull(ShaderUniform::tex_bake_atlas);
+   shader->SetTextureNull(ShaderUniform::tex_bake_light_indices);
+   shader->SetTextureNull(ShaderUniform::tex_bake_light_occlusion);
 #endif
 }
 
@@ -947,6 +1019,30 @@ BakeRuntime::Status BakeRuntime::GetStatus() const
 {
    const std::lock_guard lock(m_statusMutex);
    return m_status;
+}
+
+std::shared_ptr<Sampler> BakeRuntime::GetLightAssignmentSampler()
+{
+#if defined(ENABLE_BGFX)
+   if (m_lightAssignmentSampler == nullptr && m_state == State::Complete && m_prepared != nullptr && m_work != nullptr)
+   {
+      const uint32_t width = m_prepared->uv.width;
+      const uint32_t height = m_prepared->uv.height;
+      const size_t pixelCount = static_cast<size_t>(width) * height;
+      if (m_work->directLightIndices.size() >= pixelCount * 4)
+      {
+         std::shared_ptr<BaseTexture> texture = BaseTexture::Create(width, height, BaseTexture::RGBA);
+         if (texture != nullptr)
+         {
+            EncodeLightAssignmentPreview(m_work->directLightIndices.data(), pixelCount, static_cast<uint8_t *>(texture->data()));
+            texture->SetName("BakeAO.LightAssignment"s);
+            texture->SetIsOpaque(true);
+            m_lightAssignmentSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightAssignment"s, texture, true);
+         }
+      }
+   }
+#endif
+   return m_lightAssignmentSampler;
 }
 
 std::shared_ptr<MeshBuffer> BakeRuntime::GetBakeRenderMesh(const IEditable *owner, const int submeshOrdinal) const

@@ -58,6 +58,8 @@ void RendererInspectionModal::Render()
       ImGui::RadioButton("Bake UV layer", &m_passSelection, IF_BAKE_UV);
       ImGui::RadioButton("Bake AO layer", &m_passSelection, IF_BAKE_AO);
       ImGui::RadioButton("Bake bent-normal layer", &m_passSelection, IF_BAKE_BENT_NORMAL);
+      ImGui::RadioButton("Bake direct-light visibility", &m_passSelection, IF_BAKE_DIRECT_LIGHT);
+      ImGui::RadioButton("Bake direct-light assignment", &m_passSelection, IF_BAKE_DIRECT_SLOTS);
 #endif
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {
@@ -74,7 +76,8 @@ void RendererInspectionModal::Render()
       }
 
 #if defined(ENABLE_BGFX)
-      if (m_passSelection == IF_BAKE_UV || m_passSelection == IF_BAKE_AO || m_passSelection == IF_BAKE_BENT_NORMAL)
+      if (m_passSelection == IF_BAKE_UV || m_passSelection == IF_BAKE_AO || m_passSelection == IF_BAKE_BENT_NORMAL || m_passSelection == IF_BAKE_DIRECT_LIGHT
+         || m_passSelection == IF_BAKE_DIRECT_SLOTS)
       {
          BakeRuntime *const bakeRuntime = m_editor.m_renderer->GetBakeRuntime();
          const BakeRuntime::Status bake = bakeRuntime->GetStatus();
@@ -105,12 +108,56 @@ void RendererInspectionModal::Render()
          if (ImGui::Button("Rebuild bake"))
             bakeRuntime->Invalidate();
 
-         ImTextureID atlas = m_passSelection == IF_BAKE_UV ? bakeRuntime->GetUvSampler() : bakeRuntime->GetAOSampler();
-         if (atlas)
+         if (m_passSelection == IF_BAKE_DIRECT_LIGHT)
          {
+            if (bake.bakedLightNames->empty())
+            {
+               ImGui::TextUnformatted("No baked direct light");
+               m_editor.m_player->m_infoBakeLightIndex = 0;
+            }
+            else
+            {
+               const int lightCount = static_cast<int>(bake.bakedLightNames->size());
+               m_editor.m_player->m_infoBakeLightIndex = clamp(m_editor.m_player->m_infoBakeLightIndex, 0, lightCount - 1);
+               const int selected = m_editor.m_player->m_infoBakeLightIndex;
+               const string currentLabel = std::to_string(selected + 1) + " - " + (*bake.bakedLightNames)[selected];
+               if (ImGui::BeginCombo("Inspected light", currentLabel.c_str()))
+               {
+                  for (int i = 0; i < lightCount; i++)
+                  {
+                     const string label = std::to_string(i + 1) + " - " + (*bake.bakedLightNames)[i];
+                     if (ImGui::Selectable(label.c_str(), i == selected))
+                        m_editor.m_player->m_infoBakeLightIndex = i;
+                  }
+                  ImGui::EndCombo();
+               }
+               ImGui::TextWrapped("Grayscale shows the same light-aware filtered visibility used for shading; dark blue is outside the light's baked influence.");
+            }
+         }
+
+         const auto drawAtlas = [](const ImTextureID &atlas)
+         {
+            if (!atlas)
+               return;
             const float width = max(32.f, ImGui::GetContentRegionAvail().x);
             const float scale = width / static_cast<float>(max(1, atlas->GetWidth()));
             ImGui::Image(atlas, ImVec2(width, static_cast<float>(atlas->GetHeight()) * scale));
+         };
+         if (m_passSelection == IF_BAKE_UV)
+            drawAtlas(bakeRuntime->GetUvSampler());
+         else if (m_passSelection == IF_BAKE_AO || m_passSelection == IF_BAKE_BENT_NORMAL)
+            drawAtlas(bakeRuntime->GetAOSampler());
+         else if (m_passSelection == IF_BAKE_DIRECT_SLOTS)
+         {
+            ImGui::TextUnformatted("Light assignment atlas (hue: first light, brightness: occupied slots)");
+            drawAtlas(bakeRuntime->GetLightAssignmentSampler());
+         }
+         else if (m_passSelection == IF_BAKE_DIRECT_LIGHT)
+         {
+            ImGui::TextUnformatted("Light assignment atlas");
+            drawAtlas(bakeRuntime->GetLightAssignmentSampler());
+            ImGui::TextUnformatted("Raw per-slot visibility atlas (RGB: slots 1-3)");
+            drawAtlas(bakeRuntime->GetLightVisibilitySampler());
          }
       }
 #endif

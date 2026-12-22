@@ -250,6 +250,8 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(bake_uv),
    SHADER_TECHNIQUE(bake_ao),
    SHADER_TECHNIQUE(bake_bent_normal),
+   SHADER_TECHNIQUE(bake_direct_light),
+   SHADER_TECHNIQUE(bake_direct_slots),
    // Bake-aware basic material variants: same shading as the base techniques, plus baked
    // environment occlusion/bent normals sampled in the bake atlas through the receiver UVs
    SHADER_TECHNIQUE(basic_with_texture_bake),
@@ -334,7 +336,7 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, mirrorNormal_factor, 1),
    SHADER_UNIFORM(ShaderUniformType::Bool, objectSpaceNormalMap, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeParams, 1), // BGFX bake data: x AO strength, w shading enable
-   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeLightParams, 1), // BGFX bake data: x direct light slot count, y direct light occlusion enable
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeLightParams, 1), // BGFX bake data: x direct light slot count, y direct light occlusion enable, zw atlas dimensions
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_bakeNormalMatrix, 1), // BGFX bake data: rotation from playfield space to the shading frame for baked bent normals
    SHADER_SAMPLER(tex_base_color, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // base texture
    SHADER_SAMPLER(tex_bake_atlas, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas

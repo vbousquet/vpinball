@@ -39,6 +39,8 @@ public:
       UV,
       AO,
       BentNormal,
+      DirectLightVisibility,
+      DirectLightSlots,
    };
 
    struct Status
@@ -54,6 +56,7 @@ public:
       uint64_t bakedLightTexels = 0;
       uint64_t truncatedLightTexels = 0;
       uint32_t bakedLightCount = 0;
+      std::shared_ptr<const vector<string>> bakedLightNames = std::make_shared<const vector<string>>();
       double extractionSeconds = 0.0;
       double prepareSeconds = 0.0;
       double bakeSeconds = 0.0;
@@ -72,7 +75,7 @@ public:
    void Invalidate(); // Static scene content changed: cancel the current generation and restart lazily
    void Reset(); // Table/session changed: cancel and release all bake data
    void Update(PinTable *table, bool requested);
-   void Render(RenderDevice *renderDevice, OverlayMode mode, float aoScale);
+   void Render(RenderDevice *renderDevice, OverlayMode mode, float aoScale, int bakeLightIndex);
 
    Status GetStatus() const;
    bool HasMesh() const { return m_meshBuffer != nullptr; }
@@ -80,6 +83,7 @@ public:
    std::shared_ptr<Sampler> GetUvSampler() const { return m_uvSampler; }
    std::shared_ptr<Sampler> GetLightIndexSampler() const { return m_lightIndexSampler; }
    std::shared_ptr<Sampler> GetLightVisibilitySampler() const { return m_lightVisibilitySampler; }
+   std::shared_ptr<Sampler> GetLightAssignmentSampler();
    // BakeScene light index for a static PBR light owner, or -1 when it is absent from the published
    // bake. When currentPos is supplied, a moved light is detached instead of using a stale shadow.
    int GetBakeLightIndex(const IEditable *owner, const Vertex3Ds *currentPos = nullptr) const;
@@ -116,6 +120,7 @@ private:
    std::shared_ptr<Sampler> m_uvSampler;
    std::shared_ptr<Sampler> m_lightIndexSampler;
    std::shared_ptr<Sampler> m_lightVisibilitySampler;
+   std::shared_ptr<Sampler> m_lightAssignmentSampler;
    std::unordered_map<const IEditable *, int> m_lightLookup;
 
    struct BakeRenderMeshEntry

@@ -143,7 +143,8 @@ void RenderPass::SortCommands()
          const auto isBakeOverlay = [](const RenderCommand* r)
          {
             const ShaderTechnique t = r->GetShaderState()->GetTechnique();
-            return t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao || t == ShaderTechnique::bake_bent_normal;
+            return t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao || t == ShaderTechnique::bake_bent_normal || t == ShaderTechnique::bake_direct_light
+               || t == ShaderTechnique::bake_direct_slots;
          };
          const bool bake1 = isBakeOverlay(r1);
          const bool bake2 = isBakeOverlay(r2);
