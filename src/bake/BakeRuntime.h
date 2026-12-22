@@ -50,6 +50,10 @@ public:
       float utilization = 0.f;
       uint64_t receiverTexels = 0;
       uint64_t emittedRays = 0;
+      uint64_t directLightRays = 0;
+      uint64_t bakedLightTexels = 0;
+      uint64_t truncatedLightTexels = 0;
+      uint32_t bakedLightCount = 0;
       double extractionSeconds = 0.0;
       double prepareSeconds = 0.0;
       double bakeSeconds = 0.0;
@@ -74,6 +78,11 @@ public:
    bool HasMesh() const { return m_meshBuffer != nullptr; }
    std::shared_ptr<Sampler> GetAOSampler() const { return m_aoSampler; }
    std::shared_ptr<Sampler> GetUvSampler() const { return m_uvSampler; }
+   std::shared_ptr<Sampler> GetLightIndexSampler() const { return m_lightIndexSampler; }
+   std::shared_ptr<Sampler> GetLightVisibilitySampler() const { return m_lightVisibilitySampler; }
+   // BakeScene light index for a static PBR light owner, or -1 when it is absent from the published
+   // bake. When currentPos is supplied, a moved light is detached instead of using a stale shadow.
+   int GetBakeLightIndex(const IEditable *owner, const Vertex3Ds *currentPos = nullptr) const;
 
    // Bake-aware render mesh copies. Once the bake is complete, baked parts bind these instead of
    // their original render mesh: same geometry in the same render space, but with xatlas seam
@@ -105,6 +114,9 @@ private:
    std::shared_ptr<MeshBuffer> m_meshBuffer;
    std::shared_ptr<Sampler> m_aoSampler;
    std::shared_ptr<Sampler> m_uvSampler;
+   std::shared_ptr<Sampler> m_lightIndexSampler;
+   std::shared_ptr<Sampler> m_lightVisibilitySampler;
+   std::unordered_map<const IEditable *, int> m_lightLookup;
 
    struct BakeRenderMeshEntry
    {

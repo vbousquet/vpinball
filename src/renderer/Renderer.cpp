@@ -1627,7 +1627,7 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
 
 #if defined(ENABLE_BGFX)
 // Builds the Forward+ light list: a world-space XY cluster grid over the table bounds, packed into a RGBA32F
-// texture (256x32 texels): [0,512) light records ((pos,range) then (radiance,mode)), [512,1024) grid cells
+// texture (256x32 texels): [0,512) light records ((pos,range) then (radiance,bake light id + 1)), [512,1024) grid cells
 // (start,count), [1024,+) the light index list. The upload runs inside RenderFrame::Execute through a
 // begin-of-frame command so it lands on the render thread.
 void Renderer::BuildPBRLightList()
@@ -1681,10 +1681,12 @@ void Renderer::BuildPBRLightList()
          tint.z *= ftint[2] / tint2700[2];
       }
       LightEntry& e = entries[lightCount];
-      e.pos = Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
+      const Matrix3D spaceTransform = m_table->GetSceneLayout().GetSpaceToPlayfieldTransform(light->GetReferenceSpace()).m_transform;
+      e.pos = spaceTransform * Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
       e.range = max(light->m_d.m_falloff, 1.f);
       const float radiance = light->m_currentIntensity * intensityToLinear;
-      e.radiance = vec4(tint.x * radiance, tint.y * radiance, tint.z * radiance, 0.f);
+      const int bakeIndex = m_bakeRuntime != nullptr ? m_bakeRuntime->GetBakeLightIndex(light, &e.pos) : -1;
+      e.radiance = vec4(tint.x * radiance, tint.y * radiance, tint.z * radiance, bakeIndex >= 0 ? static_cast<float>(bakeIndex + 1) : 0.f);
       e.index = lightCount;
       lightCount++;
 
@@ -1793,7 +1795,14 @@ void Renderer::BindBakeShading(const std::shared_ptr<MeshBuffer>& mesh) const
    Shader* const shader = m_renderDevice->m_basicShader;
    shader->SetTexture(ShaderUniform::tex_bake_atlas, m_bakeRuntime->GetAOSampler());
    shader->SetTexture(ShaderUniform::tex_pbr_bake_atlas, m_bakeRuntime->GetAOSampler());
+   const bool hasLightBake = m_bakeRuntime->GetLightIndexSampler() != nullptr && m_bakeRuntime->GetLightVisibilitySampler() != nullptr;
+   if (hasLightBake)
+   {
+      shader->SetTexture(ShaderUniform::tex_bake_light_indices, m_bakeRuntime->GetLightIndexSampler());
+      shader->SetTexture(ShaderUniform::tex_bake_light_occlusion, m_bakeRuntime->GetLightVisibilitySampler());
+   }
    shader->SetVector(ShaderUniform::u_bakeParams, clamp(m_table->m_AOScale, 0.f, 1.f), 0.f, 0.f, 1.f);
+   shader->SetVector(ShaderUniform::u_bakeLightParams, 4.f, hasLightBake ? 1.f : 0.f, 0.f, 0.f);
    shader->SetMatrix(ShaderUniform::u_bakeNormalMatrix, normalMatrix);
 #endif
 }

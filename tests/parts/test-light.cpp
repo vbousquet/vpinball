@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "../vpx-test.h"
 
+#include "bake/BakeScene.h"
 #include "parts/pintable.h"
 #include "parts/light.h"
 
@@ -123,6 +124,37 @@ TEST_CASE("Light part")
       CHECK(light->m_d.m_type == LightType::Halo);
       CHECK(SUCCEEDED(light->put_Bulb(VARIANT_FALSE)));
       CHECK(light->m_d.m_type == LightType::Classic);
+   }
+
+   SUBCASE("PBR light extraction for direct light baking")
+   {
+      Light* const light = Light::COMCreate();
+      light->Init(100.f, 200.f, false);
+      light->SetName("BakedPbrLight");
+      light->m_d.m_type = LightType::PBR;
+      light->m_d.m_height = 30.f;
+      light->m_d.m_falloff = 80.f;
+      light->m_d.m_intensity = 4.f;
+      light->m_d.m_intensity_scale = 0.5f;
+      light->m_d.m_color = RGB(255, 128, 64);
+      light->m_d.m_lightRadius = 6.f;
+      light->m_d.m_visible = true;
+      table->AddPart(light);
+      light->Release();
+
+      const std::unique_ptr<BakeScene> scene = BakeScene::Extract(table);
+      REQUIRE(scene != nullptr);
+      REQUIRE(scene->lights.size() == 1);
+      const BakeScene::LightEntry& entry = scene->lights[0];
+      CHECK(entry.owner == light);
+      CHECK(entry.posX == doctest::Approx(100.f));
+      CHECK(entry.posY == doctest::Approx(200.f));
+      CHECK(entry.posZ == doctest::Approx(30.f));
+      CHECK(entry.intensity == doctest::Approx(2.f));
+      CHECK(entry.falloff == doctest::Approx(80.f));
+      CHECK(entry.emitterRadius == doctest::Approx(6.f));
+      CHECK(entry.colorR > entry.colorG);
+      CHECK(entry.colorG > entry.colorB);
    }
 
    SUBCASE("editor transforms")

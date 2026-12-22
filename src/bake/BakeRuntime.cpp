@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "bake/BakeRuntime.h"
 
+#include "bake/BakeDirectLighting.h"
 #include "bake/BakeGpuBake.h"
 #include "bake/BakeGpuScene.h"
 
@@ -71,6 +72,8 @@ struct BakeRuntime::BakeWork
       , bentSumsY(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
       , bentSumsZ(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
       , counts(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height)
+      , directLightIndices(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height * 4, 0)
+      , directLightVisibility(static_cast<size_t>(this->prepared->uv.width) * this->prepared->uv.height * 4, 255)
    {
       for (size_t i = 0; i < sums.size(); i++)
       {
@@ -82,6 +85,9 @@ struct BakeRuntime::BakeWork
       }
       const uint32_t height = this->prepared->uv.height;
       totalTasks = height * kSampleChunks;
+      directTotalTasks = this->prepared->scene->lights.empty() ? 0 : height;
+      if (directTotalTasks == 0)
+         directDone.store(true, std::memory_order_relaxed);
    }
 
    std::shared_ptr<PreparedData> prepared;
@@ -91,14 +97,22 @@ struct BakeRuntime::BakeWork
    vector<std::atomic<float>> bentSumsZ;
    vector<std::atomic<uint32_t>> counts;
    uint32_t totalTasks = 0;
+   uint32_t directTotalTasks = 0;
    Clock::time_point start = Clock::now();
 
    std::atomic<uint32_t> tasksCompleted { 0 };
+   std::atomic<uint32_t> directTasksCompleted { 0 };
    std::atomic<uint64_t> emittedRays { 0 };
+   std::atomic<uint64_t> directLightRays { 0 };
+   std::atomic<uint64_t> bakedLightTexels { 0 };
+   std::atomic<uint64_t> truncatedLightTexels { 0 };
    std::atomic<uint64_t> receiverTexels { 0 };
    std::atomic<bool> finalDone { false };
+   std::atomic<bool> directDone { false };
 
    vector<uint8_t> finalBakeData;
+   vector<uint8_t> directLightIndices;
+   vector<uint8_t> directLightVisibility;
    std::mutex finalErrorMutex;
    string finalError;
    double bakeSeconds = 0.0;
@@ -333,6 +347,7 @@ void FailBake(std::shared_ptr<BakeRuntime::BakeWork> work, const std::shared_ptr
    }
    if (cancel)
       cancel->store(true, std::memory_order_release);
+   work->directDone.store(true, std::memory_order_release);
    work->finalDone.store(true, std::memory_order_release);
 }
 
@@ -384,6 +399,65 @@ void BakeRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::
    }
 }
 
+void FinishDirectBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+{
+   BakeDirectLighting::PostprocessLightData(work->directLightIndices, work->directLightVisibility, work->prepared->surface);
+   work->directDone.store(true, std::memory_order_release);
+}
+
+void BakeDirectRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::atomic<bool>> cancel, const uint32_t y)
+{
+   if (cancel->load(std::memory_order_acquire))
+      return;
+
+   const BakeReceiverSurface &surface = work->prepared->surface;
+   const BakeScene &scene = *work->prepared->scene;
+   const BakeBvh &bvh = *work->prepared->bvh;
+   for (uint32_t x = 0; x < surface.width; x++)
+   {
+      const size_t pixel = static_cast<size_t>(y) * surface.width + x;
+      if (surface.coverage[pixel] == 0)
+         continue;
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, surface.texels[pixel], pixel + 1, kSurfaceBias);
+      memcpy(&work->directLightIndices[pixel * 4], result.lightIds, 4);
+      memcpy(&work->directLightVisibility[pixel * 4], result.visibility, 4);
+      work->directLightRays.fetch_add(result.rays, std::memory_order_relaxed);
+      if (result.lightIds[0] != 0)
+         work->bakedLightTexels.fetch_add(1, std::memory_order_relaxed);
+      if (result.influencingLightCount > BakeDirectLighting::kSlotCount)
+         work->truncatedLightTexels.fetch_add(1, std::memory_order_relaxed);
+      if (cancel->load(std::memory_order_acquire))
+         return;
+   }
+
+   const uint32_t completed = work->directTasksCompleted.fetch_add(1, std::memory_order_acq_rel) + 1;
+   if (completed == work->directTotalTasks && !cancel->load(std::memory_order_acquire))
+      FinishDirectBake(work);
+}
+
+void EnqueueCpuDirectBakeTasks(progschj::ThreadPool *pool, std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::atomic<bool>> cancel, const uint32_t height)
+{
+   if (work->directTotalTasks == 0)
+      return;
+   for (uint32_t y = 0; y < height; y++)
+      pool->enqueue(
+         [work, cancel, y]() mutable
+         {
+            try
+            {
+               BakeDirectRows(work, cancel, y);
+            }
+            catch (const std::exception &e)
+            {
+               FailBake(work, cancel, e.what());
+            }
+            catch (...)
+            {
+               FailBake(work, cancel, "Direct light bake worker failed"s);
+            }
+         });
+}
+
 void EnqueueCpuBakeTasks(progschj::ThreadPool *pool, std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr<std::atomic<bool>> cancel, const uint32_t height)
 {
    for (uint32_t chunk = 0; chunk < kSampleChunks; chunk++)
@@ -433,6 +507,9 @@ void BakeRuntime::Invalidate()
    m_meshBuffer = nullptr;
    m_aoSampler = nullptr;
    m_uvSampler = nullptr;
+   m_lightIndexSampler = nullptr;
+   m_lightVisibilitySampler = nullptr;
+   m_lightLookup.clear();
    m_pendingRenderMeshes.clear();
    m_renderMeshes.clear();
    m_renderMeshLookup.clear();
@@ -540,7 +617,9 @@ void BakeRuntime::PublishPreparedData()
 
    std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::RGBA);
    std::shared_ptr<BaseTexture> uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   if (initialAO == nullptr || uvTexture == nullptr)
+   std::shared_ptr<BaseTexture> initialLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   std::shared_ptr<BaseTexture> initialLightVisibility = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   if (initialAO == nullptr || uvTexture == nullptr || initialLightIndices == nullptr || initialLightVisibility == nullptr)
    {
       m_state = State::Error;
       const std::lock_guard lock(m_statusMutex);
@@ -559,6 +638,15 @@ void BakeRuntime::PublishPreparedData()
    initialAO->SetName("BakeAO.Atlas"s);
    initialAO->SetIsOpaque(true);
    m_aoSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.Atlas"s, initialAO, true);
+
+   memset(initialLightIndices->data(), 0, static_cast<size_t>(width) * height * 4);
+   initialLightIndices->SetName("BakeAO.LightIndices"s);
+   initialLightIndices->SetIsOpaque(true);
+   m_lightIndexSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightIndices"s, initialLightIndices, true);
+   memset(initialLightVisibility->data(), 255, static_cast<size_t>(width) * height * 4);
+   initialLightVisibility->SetName("BakeAO.LightVisibility"s);
+   initialLightVisibility->SetIsOpaque(true);
+   m_lightVisibilitySampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightVisibility"s, initialLightVisibility, true);
 
    const size_t uvPixelCount = min(static_cast<size_t>(width) * height, m_prepared->uvRgb.size() / 3);
    uint8_t *const uvPixels = static_cast<uint8_t *>(uvTexture->data());
@@ -629,12 +717,14 @@ void BakeRuntime::StartBake()
       work->gpuState->surfaceBias = kSurfaceBias;
       work->gpuState->maxDistance = kMaxRayDistance;
       work->gpuState->cancel = cancel;
+      EnqueueCpuDirectBakeTasks(m_pool.get(), work, cancel, height);
       BakeGpuBake::Start(m_renderDevice, work->gpuState);
       PLOGI << "Bake environment data: using the GPU compute engine";
       return;
    }
 #endif
    EnqueueCpuBakeTasks(m_pool.get(), work, cancel, height);
+   EnqueueCpuDirectBakeTasks(m_pool.get(), work, cancel, height);
 }
 
 void BakeRuntime::UpdatePreview(const bool force)
@@ -680,16 +770,27 @@ void BakeRuntime::PublishCompletedBake()
    const uint32_t width = m_prepared->uv.width;
    const uint32_t height = m_prepared->uv.height;
    std::shared_ptr<BaseTexture> finalTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   if (finalTexture == nullptr)
+   std::shared_ptr<BaseTexture> finalLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   std::shared_ptr<BaseTexture> finalLightVisibility = BaseTexture::Create(width, height, BaseTexture::RGBA);
+   if (finalTexture == nullptr || finalLightIndices == nullptr || finalLightVisibility == nullptr)
    {
       m_state = State::Error;
       const std::lock_guard lock(m_statusMutex);
       m_status.state = m_state;
-      m_status.error = "Failed to allocate the final bake atlas texture"s;
+      m_status.error = "Failed to allocate the final bake atlas textures"s;
       return;
    }
    memcpy(finalTexture->data(), m_work->finalBakeData.data(), min(static_cast<size_t>(width) * height * 4, m_work->finalBakeData.size()));
    m_aoSampler->UpdateTexture(finalTexture, true);
+   memcpy(finalLightIndices->data(), m_work->directLightIndices.data(), min(static_cast<size_t>(width) * height * 4, m_work->directLightIndices.size()));
+   m_lightIndexSampler->UpdateTexture(finalLightIndices, true);
+   memcpy(finalLightVisibility->data(), m_work->directLightVisibility.data(), min(static_cast<size_t>(width) * height * 4, m_work->directLightVisibility.size()));
+   m_lightVisibilitySampler->UpdateTexture(finalLightVisibility, true);
+
+   m_lightLookup.clear();
+   for (size_t i = 0; i < m_prepared->scene->lights.size(); i++)
+      if (m_prepared->scene->lights[i].owner != nullptr)
+         m_lightLookup[m_prepared->scene->lights[i].owner] = static_cast<int>(i);
 
    m_renderMeshes = std::move(m_pendingRenderMeshes);
    m_pendingRenderMeshes.clear();
@@ -702,6 +803,7 @@ void BakeRuntime::PublishCompletedBake()
       m_renderMeshByBuffer[entry.mesh.get()] = i;
    }
 
+   m_work->bakeSeconds = SecondsSince(m_work->start);
    m_state = State::Complete;
    m_stateStart = Clock::now();
    {
@@ -713,6 +815,10 @@ void BakeRuntime::PublishCompletedBake()
       m_status.utilization = m_prepared->uv.utilization;
       m_status.receiverTexels = m_work->receiverTexels.load(std::memory_order_relaxed);
       m_status.emittedRays = m_work->emittedRays.load(std::memory_order_relaxed);
+      m_status.directLightRays = m_work->directLightRays.load(std::memory_order_relaxed);
+      m_status.bakedLightTexels = m_work->bakedLightTexels.load(std::memory_order_relaxed);
+      m_status.truncatedLightTexels = m_work->truncatedLightTexels.load(std::memory_order_relaxed);
+      m_status.bakedLightCount = static_cast<uint32_t>(m_prepared->scene->lights.size());
       m_status.extractionSeconds = m_prepared->extractionSeconds;
       m_status.prepareSeconds = m_prepared->prepareSeconds;
       m_status.bakeSeconds = m_work->bakeSeconds;
@@ -750,7 +856,7 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
          break;
       }
       UpdatePreview(false);
-      if (m_work->finalDone.load(std::memory_order_acquire))
+      if (m_work->finalDone.load(std::memory_order_acquire) && m_work->directDone.load(std::memory_order_acquire))
          PublishCompletedBake();
 #if defined(ENABLE_BGFX)
       else if (m_work->gpuState != nullptr && !m_work->gpuFallbackStarted.load(std::memory_order_relaxed))
@@ -797,9 +903,12 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
       else
       {
          const std::lock_guard lock(m_statusMutex);
-         m_status.progress = m_work->totalTasks != 0 ? static_cast<float>(m_work->tasksCompleted.load(std::memory_order_relaxed)) / static_cast<float>(m_work->totalTasks) : 0.f;
+         const uint32_t totalTasks = m_work->totalTasks + m_work->directTotalTasks;
+         const uint32_t completedTasks = m_work->tasksCompleted.load(std::memory_order_relaxed) + m_work->directTasksCompleted.load(std::memory_order_relaxed);
+         m_status.progress = totalTasks != 0 ? static_cast<float>(completedTasks) / static_cast<float>(totalTasks) : 0.f;
          m_status.receiverTexels = m_work->receiverTexels.load(std::memory_order_relaxed);
          m_status.emittedRays = m_work->emittedRays.load(std::memory_order_relaxed);
+         m_status.directLightRays = m_work->directLightRays.load(std::memory_order_relaxed);
          m_status.bakeSeconds = SecondsSince(m_bakeStart);
       }
       break;
@@ -852,4 +961,24 @@ const Matrix3D *BakeRuntime::GetBakeNormalMatrix(const MeshBuffer *mesh) const
 {
    const auto it = m_renderMeshByBuffer.find(mesh);
    return it != m_renderMeshByBuffer.end() ? &m_renderMeshes[it->second].invSpaceTransform : nullptr;
+}
+
+int BakeRuntime::GetBakeLightIndex(const IEditable *owner, const Vertex3Ds *currentPos) const
+{
+   if (m_state != State::Complete || owner == nullptr)
+      return -1;
+   const auto it = m_lightLookup.find(owner);
+   if (it == m_lightLookup.end())
+      return -1;
+   const int index = it->second;
+   if (currentPos != nullptr)
+   {
+      const BakeScene::LightEntry &light = m_prepared->scene->lights[index];
+      const float dx = currentPos->x - light.posX;
+      const float dy = currentPos->y - light.posY;
+      const float dz = currentPos->z - light.posZ;
+      if (dx * dx + dy * dy + dz * dz > 1e-4f)
+         return -1;
+   }
+   return index;
 }

@@ -16,6 +16,7 @@
 #include "parts/rubber.h"
 #include "parts/spinner.h"
 #include "parts/surface.h"
+#include "utils/color.h"
 
 namespace
 {
@@ -482,6 +483,30 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       scene->partOwners[key] = part;
       const Matrix3D spaceTransform = table->GetSceneLayout().GetSpaceToPlayfieldTransform(part->GetReferenceSpace()).m_transform;
       scene->partInvSpaceTransforms[key] = Matrix3D::MatrixInverse(spaceTransform);
+      if (type == eItemLight)
+      {
+         const Light *const light = static_cast<const Light *>(part);
+         const float intensity = light->m_d.m_intensity * light->m_d.m_intensity_scale;
+         if (light->m_d.m_type == LightType::PBR && !light->m_desktopBackdrop && intensity > 0.f && scene->lights.size() < 255)
+         {
+            BakeScene::LightEntry entry;
+            entry.owner = part;
+            entry.name = light->GetName();
+            const Vertex3Ds pos = spaceTransform * Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
+            entry.posX = pos.x;
+            entry.posY = pos.y;
+            entry.posZ = pos.z;
+            const vec4 color = convertColor(light->m_d.m_color, 1.f);
+            entry.colorR = color.x;
+            entry.colorG = color.y;
+            entry.colorB = color.z;
+            entry.intensity = intensity;
+            entry.falloff = light->m_d.m_falloff;
+            entry.emitterRadius = max(light->m_d.m_lightRadius, 0.f);
+            scene->lights.push_back(entry);
+         }
+      }
+
       const size_t partsBefore = scene->parts.size();
       switch (type)
       {
@@ -504,5 +529,6 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
 
    scene->stats.vertexCount = scene->vertices.size();
    scene->stats.triangleCount = scene->indices.size() / 3;
+   scene->stats.lightCount = scene->lights.size();
    return scene;
 }

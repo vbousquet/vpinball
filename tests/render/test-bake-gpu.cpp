@@ -5,6 +5,7 @@
 
 #include "core/VPApp.h"
 
+#include "parts/light.h"
 #include "parts/pintable.h"
 #include "renderer/Renderer.h"
 #include "renderer/RenderDevice.h"
@@ -30,6 +31,8 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
       bool captureRequested;
       unsigned int bakeSettleFrame = 0;
       int finalBakeState = -1;
+      int finalBakedLightCount = -1;
+      int finalMatchedBakeLights = 0;
       int lastLoggedState = -1;
       int engine = 0;
       unsigned int waitFrames = 0;
@@ -63,6 +66,17 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
       {
          state->bakeSettleFrame = g_pplayer->m_overall_frames;
          state->finalBakeState = static_cast<int>(status.state);
+         state->finalBakedLightCount = static_cast<int>(status.bakedLightCount);
+         for (IEditable *part : g_pplayer->m_ptable->GetParts())
+         {
+            if (part->GetItemType() != eItemLight)
+               continue;
+            Light *const light = static_cast<Light *>(part);
+            const Matrix3D spaceTransform = g_pplayer->m_ptable->GetSceneLayout().GetSpaceToPlayfieldTransform(light->GetReferenceSpace()).m_transform;
+            const Vertex3Ds pos = spaceTransform * Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
+            if (bakeRuntime->GetBakeLightIndex(light, &pos) >= 0)
+               state->finalMatchedBakeLights++;
+         }
       }
       if (state->bakeSettleFrame != 0 && g_pplayer->m_overall_frames < state->bakeSettleFrame + 250)
          return;
@@ -105,6 +119,8 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
    table->Release();
    g_settingsService.GetAppSettings().SetPlayer_BakeAOEngine(0, false);
    CHECK(state.finalBakeState == static_cast<int>(BakeRuntime::State::Complete));
+   CHECK(state.finalBakedLightCount > 0);
+   CHECK(state.finalMatchedBakeLights > 0);
 }
 
 // Looser variant of CheckMatchingBitmaps for cross-engine comparison: per-texel sampling noise

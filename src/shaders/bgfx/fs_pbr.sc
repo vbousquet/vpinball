@@ -38,7 +38,10 @@ SAMPLER2D      (tex_base_normalmap, 4); // normal map
 SAMPLER2D      (tex_pbr_orm, 8); // packed occlusion/roughness/metallic map
 #ifdef BAKE_UV
 SAMPLER2D      (tex_pbr_bake_atlas, 3); // baked AO/bent-normal atlas, sampled with the receiver bake UVs
+SAMPLER2D      (tex_bake_light_indices, 13); // baked direct light slot indices (light index + 1 in each byte)
+SAMPLER2D      (tex_bake_light_occlusion, 14); // per-slot baked direct light visibility
 uniform vec4 u_bakeParams; // x: AO strength, w: bake shading enable
+uniform vec4 u_bakeLightParams; // x: direct light slot count, y: direct light occlusion enable
 uniform mat4 u_bakeNormalMatrix; // playfield-space bent normal to the shading frame
 #endif
 SAMPLER2D      (tex_pbr_emission, 9); // emission map
@@ -163,7 +166,7 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
 
 // Forward+ clustered direct lighting. The CPU builds a world-space XY grid over the table bounds each
 // frame and packs it into tex_pbr_lights (RGBA32F, 256 texels wide, texel fetch):
-// [0,512)    light records, 2 texels each: (pos.xyz, range) then (radiance.rgb, mode)
+// [0,512)    light records, 2 texels each: (pos.xyz, range) then (radiance.rgb, bake light id + 1)
 // [512,1024) grid cells: (start, count) into the index list
 // [1024,+)   light index list
 // World-space evaluation (v_tablePos): view independent, a single grid serves both stereo eyes.
@@ -172,9 +175,31 @@ vec4 pbr_light_texel(const int idx)
    return texelFetch(tex_pbr_lights, ivec2(idx & 255, idx >> 8), 0);
 }
 
+#ifdef BAKE_UV
+// Baked visibility of one clustered light at this receiver texel. The slot index texture is point
+// sampled because adjacent texels may assign their four slots independently. A baked light missing
+// from the texel slots is beyond the truncation budget and falls back to the unshadowed cluster path.
+float pbr_baked_light_visibility(const float packedLightId, const vec4 ids, const vec4 visibility)
+{
+   float result = 1.0;
+   BRANCH if (packedLightId >= 0.5)
+   {
+      if (abs(ids.x - packedLightId) < 0.5)
+         result = visibility.x;
+      else if (abs(ids.y - packedLightId) < 0.5)
+         result = visibility.y;
+      else if (abs(ids.z - packedLightId) < 0.5)
+         result = visibility.z;
+      else if (abs(ids.w - packedLightId) < 0.5)
+         result = visibility.w;
+   }
+   return result;
+}
+#endif
+
 // Returns the diffuse and transmitted direct light; specular reflection is accumulated apart in specOut, since a
 // see-through part reflects it whatever its coverage (like the indirect specular, it is not modulated by alpha)
-vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 wPos, const vec3 diffuse, const vec3 F0, const float roughness, const float alpha, const float transmission, out vec3 specOut)
+vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 wPos, const vec3 diffuse, const vec3 F0, const float roughness, const float alpha, const float transmission, const vec4 bakeLightIds, const vec4 bakeLightVisibility, out vec3 specOut)
 {
    specOut = vec3_splat(0.0);
    const vec2 cellf = clamp((wPos.xy - pbrLightGrid.xy) * pbrLightGrid.z, vec2_splat(0.0),
@@ -190,7 +215,8 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    {
       const int li = int(pbr_light_texel(1024 + start + i).x);
       const vec4 lPos = pbr_light_texel(li * 2);
-      const vec3 lCol = pbr_light_texel(li * 2 + 1).rgb;
+      const vec4 lRad = pbr_light_texel(li * 2 + 1);
+      const vec3 lCol = lRad.rgb;
       const vec3 dl = lPos.xyz - wPos;
       const float dist2 = dot(dl, dl);
       // Windowed inverse square attenuation: (1 - (d/r)^4)^2 / d^2 gives a smooth cutoff at the light range
@@ -221,7 +247,11 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       const float gv = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
       const float gl = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
       const float G = 0.5 / max(gv + gl, 1e-6);
-      const vec3 light = lCol * (x * x / dist2);
+      float bakedVisibility = 1.0;
+      #ifdef BAKE_UV
+         bakedVisibility = pbr_baked_light_visibility(lRad.a, bakeLightIds, bakeLightVisibility);
+      #endif
+      const vec3 light = lCol * (x * x / dist2) * bakedVisibility;
       const vec3 spec = D * F * G * light * NdotL * step(0.0, NdotLraw);
       // Thin surface translucency: the transmitted fraction of the light arriving on the far side leaves this side
       // diffusely, filtered by the surface colour (printed ink: dark ink passes little, white flood glows). Light ink
@@ -342,7 +372,16 @@ void main() {
          const vec3 wN = mul(vec4(N, 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
          const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
          const vec3 wV = normalize(cCameraPosWorld - v_tablePos);
-         color += pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission, directSpec);
+         vec4 bakeLightIds = vec4(0.0, 0.0, 0.0, 0.0);
+         vec4 bakeLightVisibility = vec4(1.0, 1.0, 1.0, 1.0);
+         #ifdef BAKE_UV
+            BRANCH if (u_bakeLightParams.y != 0.0)
+            {
+               bakeLightIds = texNoLod(tex_bake_light_indices, v_bakeUV) * 255.0;
+               bakeLightVisibility = texNoLod(tex_bake_light_occlusion, v_bakeUV);
+            }
+         #endif
+         color += pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission, bakeLightIds, bakeLightVisibility, directSpec);
       }
    }
 

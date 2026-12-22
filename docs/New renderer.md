@@ -1,6 +1,6 @@
 # New renderer
 
-**Status:** step 3 implemented on the `new-renderer` branch.
+**Status:** step 4 implemented on the `new-renderer` branch.
 **Started:** 2026-12-22.
 
 ## Purpose
@@ -165,9 +165,58 @@ Port the bake-ao prototype's static environment occlusion engine into the Forwar
 - Non-interactive doctest run: **329/329 test cases passed**, 17 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
 - Render doctest run for the bake GPU tests: **2/2 test cases passed**. CPU/GPU render comparison: mean absolute difference 0.731601, large-difference ratio 4.17953e-06.
 
+## Step 4 — Baked direct-light occlusion
+
+### Scope
+
+Add baked shadowing for static PBR direct lights on opaque bake receivers:
+
+- Per-texel selection of the strongest influencing PBR lights.
+- Penumbra-integrated visibility over the authored spherical emitter radius.
+- Neutral transmission through transparent and alpha-tested occluders, reusing the environment-bake transmission walk.
+- Runtime modulation of the analytic diffuse, transmitted, and glossy direct-light terms before evaluation of each light.
+- Validation of the visibility kernel, slot truncation, penumbra integration, extraction, and slot-data postprocessing.
+- No spectral tinting, indirect transport, shadow maps, or bake caching in this step.
+
+### Implemented
+
+- **Bake scene and kernel**
+  - Static PBR lights are extracted into the immutable bake scene with owner keying, playfield-space position, color, full-on intensity, falloff, and emitter radius. Up to 255 lights can be represented because the runtime slot index texture stores light index + 1 in bytes and zero means empty.
+  - Each receiver texel ranks influencing lights by their runtime windowed inverse-square footprint, color luminance, intensity, and receiver-side cosine. Both receiver sides are considered so thin-surface transmission can consume back-side lights; opaque receivers still gate them analytically at shading time.
+  - The four strongest lights are baked per texel. Lights outside that budget remain on the existing Forward+ path but are unshadowed; truncated texels are counted in the bake diagnostics.
+  - Emitter visibility is integrated with a deterministic bit-reversed Fibonacci-sphere sequence (16 samples, with an adaptive early-out after 8 fully converged samples). Point lights cost a single ray.
+  - Shadow rays use the same multi-crossing transmission kernel as environment occlusion: opaque geometry blocks, while transparent materials and texture alpha attenuate neutrally. Back-side rays may cross the receiver itself without self-shadowing.
+  - Slot visibility is slot-aware denoised (channels are only mixed when neighboring texels assign them to the same light) and dilated as one coherent index/visibility record.
+
+- **Runtime and shading**
+  - The bake publishes two RGBA8 atlas textures: per-texel light slot indices and matching per-slot visibility. They are point sampled because neighboring texels can assign slots independently.
+  - The Forward+ light record carries the bake light index + 1 in its previously unused alpha component. The PBR shader compares the clustered light against the four texel slots and multiplies that light's radiance by the baked visibility before diffuse, thin-surface transmission, and GGX specular evaluation.
+  - Light color, intensity, fading, flashing, and incandescent tint remain fully dynamic because the bake stores only occlusion.
+  - Runtime light positions are now transformed into playfield space in the Forward+ list, matching the bake extraction for parts authored in nested reference spaces.
+  - A light whose runtime position no longer matches its baked position is detached from the baked visibility lookup rather than applying a stale shadow. This is a safety net only; animated-position lights remain outside the baked-light model.
+  - The CPU direct-light kernel runs on the bake worker pool for both environment engines. When the GPU environment bake is active, environment and direct-light occlusion are therefore computed concurrently on GPU and CPU.
+  - Renderer inspection reports baked light count, covered texels, truncated texels, and direct-light ray count.
+
+### Deliberately excluded for this step
+
+- Spectral/colored transmission tinting; transparent occluders currently attenuate neutrally.
+- GPU compute execution of the direct-light visibility kernel. The kernel is shared CPU code in v1, so very dense tables can make the asynchronous bake substantially slower than the GPU environment-only bake.
+- A shadow-map or clustered fallback for lights truncated beyond four slots, runtime-position-animated lights, transparent receivers, indirect transport, and persistent bake caching.
+
+### Verification
+
+- `tests/misc/test-bake-environment.cpp` covers open/blocked/translucent point-light visibility, finite-emitter penumbra integration, four-slot ranking and overflow, back-side receiver self-shadow avoidance, coherent slot-record postprocessing, and light-aware denoise matching.
+- `tests/parts/test-light.cpp` covers PBR light extraction positions, color, intensity, falloff, and emitter radius.
+- Focused direct-light doctest run: **3/3 test cases passed** (29 assertions).
+- `bash .devin/scripts/dev.sh build`: Debug_BGFX x64 application, plugins, and test binary build successfully, including all PBR bake shader variants.
+- Non-interactive doctest run: **332/332 test cases passed**, 17 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
+- Render doctest run for `Baked AO GPU engine smoke [render]`: **1/1 test case passed**. The end-to-end run reaches bake completion, extracts the table's PBR lights, and verifies that runtime lights still match their baked positions and owner keys. The captured render shows the expected localized direct-light shadows under the lane guides.
+- `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
+
 ## Progress log
 
 - 2026-12-22: renderer specification documents archived; `new-renderer` worktree created from `master`; implementation started.
 - 2026-12-22: step 1 completed: data model, authoring UI, Forward+ direct PBR shading, conversion tool, stock/test/docs table conversion, build/test/format validation.
 - 2026-12-22: step 2 completed: direct-light thin-surface transmission, transmission authoring, stock/test/docs plastic material curation, conversion regression coverage, build/test/format validation.
 - 2026-12-22: step 3 completed: asynchronous static environment occlusion/bent-normal baking, CPU/GPU bake engines, second-UV receiver sampling, basic/PBR shading integration, live inspection UI, focused regression coverage, and build/test validation including the GPU compute comparison tests.
+- 2026-12-22: step 4 completed: baked scalar visibility for the four strongest static PBR lights per receiver texel, spherical-emitter penumbra integration, neutral translucent occlusion, slot-aware postprocessing, Forward+ runtime modulation with dynamic light state, bake diagnostics, regression coverage, and end-to-end render validation.
