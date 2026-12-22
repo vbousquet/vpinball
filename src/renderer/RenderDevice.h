@@ -438,6 +438,7 @@ public:
    bgfx::ProgramHandle m_program = BGFX_INVALID_HANDLE; // Bound program for next draw submission
    bgfx::VertexLayout* m_pVertexTexelDeclaration = nullptr;
    bgfx::VertexLayout* m_pVertexNormalTexelDeclaration = nullptr;
+   bgfx::VertexLayout* m_pVertexNormalTexel2Declaration = nullptr;
    bgfx::VertexLayout* m_pVertexImGuiDeclaration = nullptr;
    bgfx::ViewId m_activeViewId = 0;
    uint16_t m_activeViewClearFlags = BGFX_CLEAR_NONE; // Accumulated clear flags of the active view (BGFX applies a single clear per view, using the last defined state)
@@ -454,6 +455,17 @@ public:
 
    // Compute mipmap generation programs, one per cs_mipmap variant (srgba8, rgba8, rgba16f, rgba32f)
    bgfx::ProgramHandle m_mipmapPrograms[4] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+
+   // Generic job queue drained on the render thread inside SubmitAndFlipFrame (once per submitted
+   // frame at most). All bgfx resource creation/dispatch/destruction initiated from the logic thread
+   // must go through this queue. A job may re-enqueue itself (or post follow-ups) to continue on the
+   // next submitted frame, which naturally spreads recurring GPU work across frames.
+   void EnqueueRenderThreadJob(std::function<void()> job);
+   // Frame index of the last presented frame as returned by bgfx::frame(), for asynchronous
+   // readback completion checks inside render-thread jobs (same pattern as screenshot captures).
+   uint32_t GetLastPresentFrameIdx() const { return m_lastPresentFrameIdx; }
+   vector<std::function<void()>> m_renderThreadJobs;
+   std::mutex m_renderThreadJobsMutex;
 
    uint64_t m_lastGPUFrameLength = 0;
 
@@ -559,6 +571,7 @@ public:
    IDirect3DVertexDeclaration9* m_currentVertexDeclaration = nullptr;
    IDirect3DVertexDeclaration9* m_pVertexTexelDeclaration = nullptr;
    IDirect3DVertexDeclaration9* m_pVertexNormalTexelDeclaration = nullptr;
+   IDirect3DVertexDeclaration9* m_pVertexNormalTexel2Declaration = nullptr; // Unused: bake-aware meshes are BGFX only
    IDirect3DVertexDeclaration9* m_pVertexImGuiDeclaration = nullptr;
 
    bool m_autogen_mipmap;

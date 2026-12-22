@@ -861,6 +861,11 @@ void Surface::RenderWallsAtHeight(const bool drop, const unsigned int renderMask
       RenderMeshDesc side;
       side.mesh = m_meshBuffer;
       side.indexCount = m_numVertices * 6;
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 1))
+      {
+         side.mesh = std::move(bakeMesh);
+         side.indexCount = 0;
+      }
       side.sortCenter = m_boundingSphereCenter;
       side.transparent = m_isDynamic;
       VisualMaterial material;
@@ -885,6 +890,15 @@ void Surface::RenderWallsAtHeight(const bool drop, const unsigned int renderMask
       topBottom.mesh = m_meshBuffer;
       topBottom.startIndex = m_numVertices * 6 + (drop ? m_numPolys * 3 : 0);
       topBottom.indexCount = m_numPolys * 3;
+      if (!drop)
+      {
+         if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         {
+            topBottom.mesh = std::move(bakeMesh);
+            topBottom.startIndex = 0;
+            topBottom.indexCount = 0;
+         }
+      }
       topBottom.sortCenter = m_boundingSphereCenter;
       topBottom.transparent = m_isDynamic;
       VisualMaterial material;
@@ -899,7 +913,9 @@ void Surface::RenderWallsAtHeight(const bool drop, const unsigned int renderMask
       // Only render Bottom for Reflections
       if (isReflectionPass)
       {
+         topBottom.mesh = m_meshBuffer;
          topBottom.startIndex = m_numVertices * 6 + (m_numPolys * 3 * 2);
+         topBottom.indexCount = m_numPolys * 3;
          m_renderer->RenderMesh(renderMask, topBottom, material);
       }
    }

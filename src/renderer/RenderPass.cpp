@@ -140,8 +140,19 @@ void RenderPass::SortCommands()
          };
          const bool insert1 = isInsertLightmap(r1);
          const bool insert2 = isInsertLightmap(r2);
-         if (insert1 != insert2)
-            return insert2; // a non-insert opaque sorts before an insert lightmap
+         const auto isBakeOverlay = [](const RenderCommand* r)
+         {
+            const ShaderTechnique t = r->GetShaderState()->GetTechnique();
+            return t == ShaderTechnique::bake_uv || t == ShaderTechnique::bake_ao || t == ShaderTechnique::bake_bent_normal;
+         };
+         const bool bake1 = isBakeOverlay(r1);
+         const bool bake2 = isBakeOverlay(r2);
+         // Regular opaque geometry first (so its depth can mask the coplanar overlay), then the bake
+         // overlay, then insert lightmaps (the historical coplanar overlay pass), then transparents.
+         const int overlayOrder1 = insert1 ? 2 : (bake1 ? 1 : 0);
+         const int overlayOrder2 = insert2 ? 2 : (bake2 ? 1 : 0);
+         if (overlayOrder1 != overlayOrder2)
+            return overlayOrder1 < overlayOrder2;
 
          // HACKY: if marked with a very high depthbias, render them first. This is needed to avoid breaking playfield rendering of old table
          // since before 10.8, playfield was always rendered before all other parts, with alpha testing and depth writing.

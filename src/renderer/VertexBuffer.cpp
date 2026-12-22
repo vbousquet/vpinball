@@ -20,6 +20,7 @@ static constexpr unsigned int VertexFormatSize(const VertexFormat fmt)
    {
    case VertexFormat::VF_POS_TEX: return sizeof(Vertex3D_TexelOnly);
    case VertexFormat::VF_POS_NORMAL_TEX: return sizeof(Vertex3D_NoTex2);
+   case VertexFormat::VF_POS_NORMAL_TEX2: return sizeof(Vertex3D_Tex2);
    case VertexFormat::VF_IMGUI: return sizeof(VertexUI);
    }
    assert(false);
@@ -57,6 +58,7 @@ SharedVertexBuffer::SharedVertexBuffer(RenderDevice* const rd, VertexFormat fmt,
 #if defined(ENABLE_DX9) || defined(ENABLE_BGFX)
    , m_vertexDeclaration(fmt == VertexFormat::VF_POS_NORMAL_TEX ? rd->m_pVertexNormalTexelDeclaration
            : fmt == VertexFormat::VF_POS_TEX                    ? rd->m_pVertexTexelDeclaration
+           : fmt == VertexFormat::VF_POS_NORMAL_TEX2            ? rd->m_pVertexNormalTexel2Declaration
            : fmt == VertexFormat::VF_IMGUI                      ? rd->m_pVertexImGuiDeclaration
                                                                 : nullptr)
 #endif

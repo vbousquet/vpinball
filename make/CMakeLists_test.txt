@@ -34,6 +34,7 @@ set(VPX_TEST_SOURCES
    tests/input/test-plunger-kalman.cpp
    tests/input/test-scancodes.cpp
    tests/input/test-sensormapping.cpp
+   tests/misc/test-bake-environment.cpp
    tests/misc/test-collection.cpp
    tests/misc/test-color.cpp
    tests/misc/test-envmap-precalc.cpp
@@ -92,6 +93,7 @@ set(VPX_TEST_SOURCES
    tests/plugins/plugins/test-resuribuilder.cpp
    tests/plugins/plugins/test-resuriresolver.cpp
    tests/plugins/upscaledmd/test-upscalers.cpp
+   tests/render/test-bake-gpu.cpp
    tests/render/test-base-render.cpp
    tests/render/test-ball-lights-render.cpp
    tests/render/test-envmap-render.cpp

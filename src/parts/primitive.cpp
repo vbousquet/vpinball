@@ -422,6 +422,36 @@ void Primitive::TransformVertices()
    }
 }
 
+void Primitive::ExtractRenderMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices)
+{
+   verts.clear();
+   indices.clear();
+   if (m_mesh.NumVertices() == 0 || m_mesh.NumIndices() == 0)
+      return;
+
+   Matrix3D fullMatrix = RecalculateMatrices();
+   if (GetReferenceSpace() != PartGroupData::SpaceReference::Playfield)
+      fullMatrix = fullMatrix * m_ptable->GetSceneLayout().GetSpaceToPlayfieldTransform(GetReferenceSpace()).m_transform;
+
+   verts.resize(m_mesh.NumVertices());
+   for (size_t i = 0; i < m_mesh.NumVertices(); i++)
+   {
+      const Vertex3D_NoTex2 &src = m_mesh.m_vertices[i];
+      const Vertex3Ds pos = fullMatrix * src;
+      Vertex3Ds n = fullMatrix.MultiplyVectorNoTranslateNormal(src);
+      n.Normalize();
+      verts[i].x = pos.x;
+      verts[i].y = pos.y;
+      verts[i].z = pos.z;
+      verts[i].nx = n.x;
+      verts[i].ny = n.y;
+      verts[i].nz = n.z;
+      verts[i].tu = src.tu;
+      verts[i].tv = src.tv;
+   }
+   indices.assign(m_mesh.m_indices.begin(), m_mesh.m_indices.end());
+}
+
 void Primitive::GetEditorTriangles(vector<Vertex2D> &triangles) const
 {
    triangles.reserve(m_mesh.NumIndices());
@@ -975,6 +1005,18 @@ void Primitive::Render(const unsigned int renderMask)
       }
    }
 
+   // Bake-aware render mesh copy: static primitives are never group-rendered nor additive-blended
+   // (extraction skips both), so the copy can be swapped in whenever the bake provides one. The copy
+   // shares the original mesh space, so the object matrix path is unchanged.
+   std::shared_ptr<MeshBuffer> meshBuffer = m_meshBuffer;
+   if (!isUIPass)
+   {
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+         meshBuffer = std::move(bakeMesh);
+   }
+
+   const uint32_t meshIndexCount = m_groupdRendering ? m_numGroupIndices : meshBuffer == m_meshBuffer ? (uint32_t)m_mesh.NumIndices() : meshBuffer->m_ib->m_count;
+
    // set transform
    m_renderer->UpdateBasicShaderMatrix(m_fullMatrix);
 
@@ -1071,8 +1113,10 @@ void Primitive::Render(const unsigned int renderMask)
       const vec4 color = convertColor(m_d.m_color, alpha * (float)(1.0 / 100.0));
       m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::staticColor_Alpha, &color);
       const Shader::PBRTextureSet pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
-      m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(img ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture, *mat,
+      m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(
+         m_renderer->GetBakeTechnique(img ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture, meshBuffer), *mat,
          img ? pinAlphaTest >= 0.f && !img->IsOpaque() : false, nMap, reflections, refractions, isPBR ? &pbrMaps : nullptr);
+      m_renderer->BindBakeShading(meshBuffer);
       bool is_reflection_only_pass = false;
 
       // Handle render probes
@@ -1124,12 +1168,12 @@ void Primitive::Render(const unsigned int renderMask)
             if (!is_reflection_only_pass && !m_renderer->m_renderDevice->GetRenderState().IsOpaque())
             { // Primitive uses alpha transparency => render in 2 passes, one for the texture with alpha blending, one for the reflections which can happen above a transparent part (like for a glass or insert plastic)
                m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(
-                  img ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture, 
-                  *mat, img ? pinAlphaTest >= 0.f && !img->IsOpaque() : false, nMap, false, false);
+                  m_renderer->GetBakeTechnique(img ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture, meshBuffer), *mat,
+                  img ? pinAlphaTest >= 0.f && !img->IsOpaque() : false, nMap, false, false, isPBR ? &pbrMaps : nullptr);
                // OpenGL & BGFX shaders derive doReflections from the reflection factor: null it so that only the reflection pass applies it
                m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::mirrorNormal_factor, n.x, n.y, n.z, 0.f);
                m_renderer->m_renderDevice->DrawMesh(m_renderer->m_renderDevice->m_basicShader, mat->m_bOpacityActive && (!m_d.m_staticRendering || isPBR), m_d.m_vPosition, m_d.m_depthBias,
-                  m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_groupdRendering ? m_numGroupIndices : (uint32_t)m_mesh.NumIndices());
+                  meshBuffer, RenderDevice::TRIANGLELIST, 0, meshIndexCount);
                m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::mirrorNormal_factor, n.x, n.y, n.z, m_d.m_reflectionStrength);
                is_reflection_only_pass = true;
             }
@@ -1160,16 +1204,15 @@ void Primitive::Render(const unsigned int renderMask)
             || (mat->m_bOpacityActive
                && (!m_d.m_staticRendering
                   || isPBR) /* && !m_renderer->m_renderDevice->GetRenderState().IsOpaque() */), // We can not use the real render state opaque state since Blood Machine and other tables use depth masks
-         m_d.m_vPosition, m_d.m_depthBias, m_meshBuffer, RenderDevice::TRIANGLELIST, 0, m_groupdRendering ? m_numGroupIndices : (uint32_t)m_mesh.NumIndices());
+         m_d.m_vPosition, m_d.m_depthBias, meshBuffer, RenderDevice::TRIANGLELIST, 0, meshIndexCount);
    }
 
    // Draw the front of the primitive if backface enabled
    if (depthMask && m_d.m_backfacesEnabled && mat->m_bOpacityActive)
    {
       m_renderer->m_renderDevice->SetRenderState(RenderState::CULLMODE, cullMode);
-      m_renderer->m_renderDevice->DrawMesh(m_renderer->m_renderDevice->m_basicShader, mat->m_bOpacityActive, m_d.m_vPosition, m_d.m_depthBias, 
-         m_meshBuffer, RenderDevice::TRIANGLELIST, 0,
-         m_groupdRendering ? m_numGroupIndices : (uint32_t)m_mesh.NumIndices());
+      m_renderer->m_renderDevice->DrawMesh(
+         m_renderer->m_renderDevice->m_basicShader, mat->m_bOpacityActive, m_d.m_vPosition, m_d.m_depthBias, meshBuffer, RenderDevice::TRIANGLELIST, 0, meshIndexCount);
    }
 
    // Restore state

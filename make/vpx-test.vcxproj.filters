@@ -101,6 +101,9 @@
     <ClCompile Include="../../tests/input/test-sensormapping.cpp">
       <Filter>input</Filter>
     </ClCompile>
+    <ClCompile Include="../../tests/misc/test-bake-environment.cpp">
+      <Filter>misc</Filter>
+    </ClCompile>
     <ClCompile Include="../../tests/misc/test-bc6h.cpp">
       <Filter>misc</Filter>
     </ClCompile>
@@ -276,6 +279,9 @@
       <Filter>plugins</Filter>
     </ClCompile>
     <ClCompile Include="../../tests/render/test-base-render.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="../../tests/render/test-bake-gpu.cpp">
       <Filter>render</Filter>
     </ClCompile>
     <ClCompile Include="../../tests/render/test-mirror-render.cpp">

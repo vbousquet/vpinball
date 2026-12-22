@@ -142,6 +142,9 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(pbr),
    SHADER_TECHNIQUE(pbr_at),
    SHADER_TECHNIQUE(pbr_notex),
+   SHADER_TECHNIQUE(pbr_bake),
+   SHADER_TECHNIQUE(pbr_at_bake),
+   SHADER_TECHNIQUE(pbr_notex_bake),
    SHADER_TECHNIQUE(pbr_t),
    SHADER_TECHNIQUE(pbr_t_notex),
    SHADER_TECHNIQUE(display_CRT_world),
@@ -235,6 +238,16 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(Stereo_sRGBDynDesatAnaglyph),
    SHADER_TECHNIQUE(Stereo_GammaDynDesatAnaglyph),
    SHADER_TECHNIQUE(Stereo_DeghostAnaglyph),
+
+   // Baked static environment overlay (BGFX basic shader only)
+   SHADER_TECHNIQUE(bake_uv),
+   SHADER_TECHNIQUE(bake_ao),
+   SHADER_TECHNIQUE(bake_bent_normal),
+   // Bake-aware basic material variants: same shading as the base techniques, plus baked
+   // environment occlusion/bent normals sampled in the bake atlas through the receiver UVs
+   SHADER_TECHNIQUE(basic_with_texture_bake),
+   SHADER_TECHNIQUE(basic_with_texture_at_bake),
+   SHADER_TECHNIQUE(basic_without_texture_bake),
 };
 #undef SHADER_TECHNIQUE
 
@@ -325,7 +338,11 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, refractionTint_thickness, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, mirrorNormal_factor, 1),
    SHADER_UNIFORM(ShaderUniformType::Bool, objectSpaceNormalMap, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeParams, 1), // BGFX bake data: x AO strength, w shading enable
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, u_bakeNormalMatrix, 1), // BGFX bake data: rotation from playfield space to the shading frame for baked bent normals
    SHADER_SAMPLER(tex_base_color, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // base texture
+   SHADER_SAMPLER(tex_bake_atlas, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas
+   SHADER_SAMPLER(tex_pbr_bake_atlas, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas for the PBR shading path
    SHADER_SAMPLER(tex_base_transmission, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bulb light/transmission buffer texture
    SHADER_SAMPLER(tex_base_normalmap, 4, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // normal map texture
    SHADER_SAMPLER(tex_reflection, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // plane reflection
@@ -879,12 +896,18 @@ void Shader::SetTechniqueMaterial(
    SetVector(ShaderUniform::u_basic_shade_mode, isMetal, doNormalMapping, doRefractions, ShaderState::m_disableMipmaps ? 1.f : 0.f);
    if (tech == ShaderTechnique::basic_with_texture && doAlphaTest)
       tech = ShaderTechnique::basic_with_texture_at;
+   else if (tech == ShaderTechnique::basic_with_texture_bake && doAlphaTest)
+      tech = ShaderTechnique::basic_with_texture_at_bake;
 
-   // PBR materials are routed to their dedicated variants (basic techniques only; unsupported parts keep legacy shading)
+   // PBR materials are routed to their dedicated variants (basic techniques only; unsupported parts keep legacy shading).
+   // Bake-aware meshes keep their bake technique through the routing: opaque parts use the bake variants sampling
+   // the bake atlas, while transparent parts fall back to the plain variants (transparent receivers are not baked).
    if (pbrMaps != nullptr && mat.m_type == Material::MaterialType::PBR && m_renderDevice->m_pbrActive
-      && (technique == ShaderTechnique::basic_with_texture || technique == ShaderTechnique::basic_without_texture))
+      && (tech == ShaderTechnique::basic_with_texture || tech == ShaderTechnique::basic_with_texture_at || tech == ShaderTechnique::basic_without_texture
+         || tech == ShaderTechnique::basic_with_texture_bake || tech == ShaderTechnique::basic_with_texture_at_bake || tech == ShaderTechnique::basic_without_texture_bake))
    {
-      const bool textured = technique == ShaderTechnique::basic_with_texture;
+      const bool textured = tech != ShaderTechnique::basic_without_texture && tech != ShaderTechnique::basic_without_texture_bake;
+      const bool bake = tech == ShaderTechnique::basic_with_texture_bake || tech == ShaderTechnique::basic_with_texture_at_bake || tech == ShaderTechnique::basic_without_texture_bake;
       SetVector(ShaderUniform::u_basic_shade_mode, 0.f, (pbrMaps->normalMap != nullptr) ? 1.f : 0.f, 0.f, ShaderState::m_disableMipmaps ? 1.f : 0.f);
       SetTexture(ShaderUniform::tex_base_normalmap, pbrMaps->normalMap, true);
       SetTexture(ShaderUniform::tex_pbr_orm, pbrMaps->ormMap, true);
@@ -902,6 +925,8 @@ void Shader::SetTechniqueMaterial(
          if (m_renderDevice->GetActiveRenderState().GetRenderState(RenderState::ALPHABLENDENABLE) == RenderState::RS_TRUE)
             m_renderDevice->SetRenderState(RenderState::SRCBLEND, RenderState::ONE);
       }
+      else if (bake)
+         tech = !textured ? ShaderTechnique::pbr_notex_bake : (doAlphaTest ? ShaderTechnique::pbr_at_bake : ShaderTechnique::pbr_bake);
       else
          tech = !textured ? ShaderTechnique::pbr_notex : (doAlphaTest ? ShaderTechnique::pbr_at : ShaderTechnique::pbr);
    }
@@ -1443,6 +1468,9 @@ void Shader::loadProgram(const bgfx::EmbeddedShader* embeddedShaders, ShaderTech
          { ShaderTechnique::pbr, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_at, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_notex, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_bake, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_at_bake, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_notex_bake, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_t, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_t_notex, { ShaderUniform::tex_pbr_lights } },
       };
@@ -1494,7 +1522,13 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex_ballshadow), BGFX_EMBEDDED_SHADER(vs_vr_mask),
       // PBR material shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_noat), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_notex),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_notex),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr_bake), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_noat),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_notex),
+      // Bake data and inspection shaders
+      BGFX_EMBEDDED_SHADER_ST(vs_bake), BGFX_EMBEDDED_SHADER_ST(fs_bake_uv), BGFX_EMBEDDED_SHADER_ST(fs_bake_ao), BGFX_EMBEDDED_SHADER_ST(fs_bake_bent_normal),
+      // Bake-aware basic material shaders
+      BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_noat),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_notex_noat),
       // Ball shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_raycast), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_trail),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_nodecal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_nodecal),
@@ -1567,12 +1601,25 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::pbr, STEREO(vs_pbr_noclip), STEREO(fs_pbr_tex_noat_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_at, STEREO(vs_pbr_noclip), STEREO(fs_pbr_tex_at_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_notex, STEREO(vs_pbr_noclip), STEREO(fs_pbr_notex_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_tex_noat_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_at_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_tex_at_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_notex_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_notex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_tex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_notex_noclip));
+      // Bake data/inspection (not available in clipping-plane reflection passes)
+      loadProgram(embeddedShaders, ShaderTechnique::bake_uv, STEREO(vs_bake), STEREO(fs_bake_uv));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_ao, STEREO(vs_bake), STEREO(fs_bake_ao));
+      loadProgram(embeddedShaders, ShaderTechnique::bake_bent_normal, STEREO(vs_bake), STEREO(fs_bake_bent_normal));
+      loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_bake, STEREO(vs_basic_bake_tex_noclip), STEREO(fs_basic_bake_tex_noat_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at_bake, STEREO(vs_basic_bake_tex_noclip), STEREO(fs_basic_bake_tex_at_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::basic_without_texture_bake, STEREO(vs_basic_bake_notex_noclip), STEREO(fs_basic_bake_notex_noat_noclip));
       // Variants with a clipping plane
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture,       STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_noat_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at,    STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_at_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::basic_without_texture,    STEREO(vs_basic_notex_clip),         STEREO(fs_basic_notex_noat_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_bake, STEREO(vs_basic_bake_tex_clip), STEREO(fs_basic_bake_tex_noat_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at_bake, STEREO(vs_basic_bake_tex_clip), STEREO(fs_basic_bake_tex_at_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::basic_without_texture_bake, STEREO(vs_basic_bake_notex_clip), STEREO(fs_basic_bake_notex_noat_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::basic_reflection_only,    STEREO(vs_basic_tex_clip),           STEREO(fs_basic_refl_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::light_with_texture,       STEREO(vs_classic_light_tex_clip),   STEREO(fs_classic_light_tex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::light_without_texture,    STEREO(vs_classic_light_notex_clip), STEREO(fs_classic_light_notex_clip), true);
@@ -1587,6 +1634,9 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::pbr, STEREO(vs_pbr_clip), STEREO(fs_pbr_tex_noat_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_at, STEREO(vs_pbr_clip), STEREO(fs_pbr_tex_at_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_notex, STEREO(vs_pbr_clip), STEREO(fs_pbr_notex_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_tex_noat_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_at_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_tex_at_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_notex_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_notex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_tex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_notex_clip), true);
       // VR masking

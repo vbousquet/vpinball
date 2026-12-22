@@ -120,6 +120,17 @@ public:
    float GetSurfaceHeight(float x, float y) const;
    bool IsHabitrail() const;
 
+   // Visible render mesh sections for bake scene extraction, matching the draw-time structure:
+   // habitrail ramps produce a single ordinal 0 section, flat ramps produce the floor (ordinal 0),
+   // the right wall (ordinal 1) and the left wall (ordinal 2) when visible.
+   struct ExtractedSection
+   {
+      int ordinal;
+      vector<Vertex3D_NoTex2> verts;
+      vector<WORD> indices;
+   };
+   void ExtractRenderMesh(vector<ExtractedSection> &sections);
+
    // Computes the vertices and additional information for the ramp shape.
    // Also refreshes the drag points' m_calcHeight display cache (derived value, written through the owned DragPoint pointers)
    Vertex2D *GetRampVertex(

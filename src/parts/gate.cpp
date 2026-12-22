@@ -672,6 +672,14 @@ void Gate::Render(const unsigned int renderMask)
    RenderMeshDesc bracket;
    bracket.mesh = m_bracketMeshBuffer;
    bracket.indexCount = gateBracketNumIndices;
+   if (!(renderMask & (Renderer::UI_EDGES | Renderer::UI_FILL)))
+   {
+      if (std::shared_ptr<MeshBuffer> bakeMesh = m_renderer->GetBakeRenderMesh(this, 0))
+      {
+         bracket.mesh = std::move(bakeMesh);
+         bracket.indexCount = 0;
+      }
+   }
    bracket.sortCenter = pos;
    bracket.uiEdgeMesh = &m_bracketEdgeMeshBuffer;
    bracket.edgeMode = UIEdgeMode::Outline;
@@ -727,6 +735,20 @@ void Gate::ExportMesh(ObjLoader &loader)
    loader.WriteFaceInfoList(wireMesh.indices, wireMesh.numIndices);
    loader.UpdateFaceOffset(wireMesh.numVertices);
    delete[] buf;
+}
+
+void Gate::ExtractStaticBracketMesh(vector<Vertex3D_NoTex2> &verts, vector<uint32_t> &indices)
+{
+   verts.clear();
+   indices.clear();
+   if (!m_d.m_showBracket)
+      return;
+   const float baseHeight = m_ptable->GetSurfaceHeight(m_d.m_szSurface, m_d.m_vCenter.x, m_d.m_vCenter.y);
+   verts.resize(gateBracketNumVertices);
+   GenerateBracketMesh(verts.data(), baseHeight);
+   indices.reserve(gateBracketNumIndices);
+   for (unsigned int i = 0; i < gateBracketNumIndices; i++)
+      indices.push_back(gateBracketIndices[i]);
 }
 
 void Gate::GenerateBracketMesh(Vertex3D_NoTex2 *buf, const float baseHeight) const

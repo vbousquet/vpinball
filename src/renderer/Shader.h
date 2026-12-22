@@ -148,6 +148,9 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(pbr),
    SHADER_TECHNIQUE(pbr_at),
    SHADER_TECHNIQUE(pbr_notex),
+   SHADER_TECHNIQUE(pbr_bake),
+   SHADER_TECHNIQUE(pbr_at_bake),
+   SHADER_TECHNIQUE(pbr_notex_bake),
    SHADER_TECHNIQUE(pbr_t),
    SHADER_TECHNIQUE(pbr_t_notex),
    // Lottes-CRT
@@ -243,6 +246,16 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(Stereo_GammaDynDesatAnaglyph),
    SHADER_TECHNIQUE(Stereo_DeghostAnaglyph),
 
+   // Baked static environment overlay (BGFX basic shader only)
+   SHADER_TECHNIQUE(bake_uv),
+   SHADER_TECHNIQUE(bake_ao),
+   SHADER_TECHNIQUE(bake_bent_normal),
+   // Bake-aware basic material variants: same shading as the base techniques, plus baked
+   // environment occlusion/bent normals sampled in the bake atlas through the receiver UVs
+   SHADER_TECHNIQUE(basic_with_texture_bake),
+   SHADER_TECHNIQUE(basic_with_texture_at_bake),
+   SHADER_TECHNIQUE(basic_without_texture_bake),
+
    COUNT
 };
 #undef SHADER_TECHNIQUE
@@ -320,7 +333,11 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, refractionTint_thickness, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, mirrorNormal_factor, 1),
    SHADER_UNIFORM(ShaderUniformType::Bool, objectSpaceNormalMap, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_bakeParams, 1), // BGFX bake data: x AO strength, w shading enable
+   SHADER_UNIFORM(ShaderUniformType::Float4x4, u_bakeNormalMatrix, 1), // BGFX bake data: rotation from playfield space to the shading frame for baked bent normals
    SHADER_SAMPLER(tex_base_color, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // base texture
+   SHADER_SAMPLER(tex_bake_atlas, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas
+   SHADER_SAMPLER(tex_pbr_bake_atlas, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bake atlas for the PBR shading path
    SHADER_SAMPLER(tex_base_transmission, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // bulb light/transmission buffer texture
    SHADER_SAMPLER(tex_base_normalmap, 4, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // normal map texture
    SHADER_SAMPLER(tex_reflection, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // plane reflection

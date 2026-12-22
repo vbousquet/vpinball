@@ -1,6 +1,6 @@
 # New renderer
 
-**Status:** step 2 implemented on the `new-renderer` branch.
+**Status:** step 3 implemented on the `new-renderer` branch.
 **Started:** 2026-12-22.
 
 ## Purpose
@@ -115,8 +115,59 @@ Port the direct-light portion of the depth-prepass translucency prototype:
 - Non-interactive doctest run: **319/319 test cases passed**, 15 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
 - `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
 
+## Step 3 — Baked static environment occlusion and bent normals
+
+### Scope
+
+Port the bake-ao prototype's static environment occlusion engine into the Forward+ PBR renderer:
+
+- Static geometry extraction, BVH construction, xatlas receiver UV generation, conservative receiver rasterization, occlusion/bent-normal baking, denoising, and dilation.
+- CPU reference engine and BGFX GPU compute engine with CPU fallback.
+- Direct bake-atlas sampling through a second render-mesh UV channel, replacing the prototype's obsolete screen-space bake-data prepass.
+- Integration with both legacy basic shading and the new PBR shading path.
+- Author-time inspection and diagnostics in the live editor.
+- No baked direct-light shadowing, colored lighting, or persistent bake cache in this step.
+
+### Implemented
+
+- **Bake scene and runtime**
+  - Static rest-pose geometry is extracted into an immutable playfield-space snapshot. Covered part types are static primitives (including the special playfield mesh), rubbers, ramps, non-droppable surfaces, bumper bases/caps, gate and spinner brackets, and light bulb sockets/shells.
+  - Opaque supported geometry is both an occlusion receiver and an occluder. Transparent geometry can attenuate visibility as an occluder but is not a receiver in v1. Texture alpha, alpha-test thresholds, material opacity, and primitive opacity are taken into account by shadow rays.
+  - Bake execution is asynchronous and debounced behind static-scene edits: extraction and xatlas preparation happen off the render-critical path, baking progresses in chunks, and final bake-aware mesh copies are published only when the denoised atlas is complete.
+  - The CPU reference engine uses a progressive low-discrepancy cosine-hemisphere sequence (64 visibility rays per receiver texel) on a small worker pool.
+  - The BGFX GPU engine packs the BVH, triangles, receiver texels, material attributes, and occluder alpha atlas into compute-readable data, dispatches sample chunks over multiple frames, finalizes on GPU, reads back asynchronously, and shares the same CPU denoising/dilation postprocess. Unsupported or failed GPU execution falls back to the CPU engine.
+  - `Player_BakeAOEngine` selects Automatic/CPU/GPU for diagnostics; Automatic prefers GPU when the active backend supports the required compute/image-write features.
+
+- **Atlas and render integration**
+  - Receiver UVs are generated with xatlas, capped at 2048 pixels, conservatively rasterized, edge-aware denoised, and dilated.
+  - Bake-aware copies of receiver render meshes carry their original position/normal/base UV in the first UV channel and the atlas UV in a new second UV channel. They are substituted per part/submesh only after the final bake is published, keeping the visual mesh path otherwise unchanged.
+  - The atlas stores the visibility in alpha and the encoded bent normal in RGB. Invalid texels are filled before use, so receivers can sample it directly without a screen-space lookup or prepass.
+  - Legacy basic shading multiplies baked visibility into environment diffuse/glossy/specular contributions and redirects the diffuse irradiance lookup along the bent normal.
+  - PBR shading multiplies baked visibility into the ORM occlusion used by indirect diffuse/specular shading and redirects the diffuse irradiance lookup along the bent normal. Direct punctual lighting is intentionally unaffected: this is environment occlusion, not baked shadowing.
+  - Baked shading is view-independent and therefore works both through the accumulated static prepass and direct dynamic rendering (including VR). PBR receivers remain dynamic as before.
+  - Bent normals are transformed from playfield space back into each part reference space for environment lookup.
+
+- **Authoring and inspection**
+  - The Ambient Occlusion graphics setting has a BGFX-only **Baked** mode. The mode is encoded through the legacy DisableAO/DynamicAO boolean pair to avoid a settings migration.
+  - The renderer inspection dialog exposes bake UV, AO, and bent-normal overlays, progress/statistics, atlas previews, the compute engine result, and a manual rebuild action.
+
+### Deliberately excluded for this step
+
+- Baked direct-light shadows, colored lighting, irradiance volumes, reflections, and persistent/cached bake data.
+- Occlusion receivers for transparent parts and currently unsupported dynamic or specialized part types.
+- Shadow mapping, SSR, depth prepass, and probe specular resolve remain excluded as in the previous steps.
+
+### Verification
+
+- `tests/misc/test-bake-environment.cpp` covers AO mode encoding, the visibility kernel, translucent/alpha-tested coverage, UV generation, conservative rasterization, edge occlusion, bent-normal encoding, self-occlusion avoidance, scene extraction, surface duplication rules, and GPU scene packing.
+- `tests/render/test-bake-gpu.cpp` covers GPU compute smoke execution and compares the GPU result against the CPU reference on the default test table.
+- Debug_BGFX x64 application and test binaries build successfully after the final integration cleanup.
+- Non-interactive doctest run: **329/329 test cases passed**, 17 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
+- Render doctest run for the bake GPU tests: **2/2 test cases passed**. CPU/GPU render comparison: mean absolute difference 0.731601, large-difference ratio 4.17953e-06.
+
 ## Progress log
 
 - 2026-12-22: renderer specification documents archived; `new-renderer` worktree created from `master`; implementation started.
 - 2026-12-22: step 1 completed: data model, authoring UI, Forward+ direct PBR shading, conversion tool, stock/test/docs table conversion, build/test/format validation.
 - 2026-12-22: step 2 completed: direct-light thin-surface transmission, transmission authoring, stock/test/docs plastic material curation, conversion regression coverage, build/test/format validation.
+- 2026-12-22: step 3 completed: asynchronous static environment occlusion/bent-normal baking, CPU/GPU bake engines, second-UV receiver sampling, basic/PBR shading integration, live inspection UI, focused regression coverage, and build/test validation including the GPU compute comparison tests.

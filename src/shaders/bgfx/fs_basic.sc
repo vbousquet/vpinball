@@ -1,6 +1,9 @@
 // license:GPLv3+
 
 $input v_worldPos, v_tablePos, v_normal, v_texcoord0
+#ifdef BAKE_UV
+    $input v_bakeUV
+#endif
 #ifdef STEREO
     $input v_eye
 #endif
@@ -23,6 +26,9 @@ SAMPLER2D      (tex_base_normalmap, 4); // normal map
 SAMPLER2DSTEREO(tex_reflection, 5); // reflections
 SAMPLER2DSTEREO(tex_refraction, 6); // refractions
 SAMPLER2DSTEREO(tex_probe_depth, 7); // refractions depth probe
+#ifdef BAKE_UV
+SAMPLER2D      (tex_bake_atlas, 8); // baked AO/bent-normal atlas, sampled with the receiver's bake UVs
+#endif
 
 #ifdef STEREO
     uniform mat4 matView[2];
@@ -76,6 +82,13 @@ uniform vec4 mirrorNormal_factor;
 #define doReflections (mirrorNormal_factor.w > 0.0)
 
 uniform vec4 lightCenter_doShadow;
+uniform vec4 u_bakeParams;
+#ifdef BAKE_UV
+uniform mat4 u_bakeNormalMatrix;
+   #define LIGHTLOOP_BAKEUV_ARG , v_bakeUV
+#else
+   #define LIGHTLOOP_BAKEUV_ARG
+#endif
 
 #include "material.sh"
 #include "ball_shadows.sh"
@@ -232,9 +245,9 @@ vec3 compute_refraction(const vec3 pos, const vec3 screenCoord, const vec3 N, co
       //color = vec4((N+1.0)*0.5,1.0); return; // visualize normals
 
       #ifdef STEREO
-         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal, v_eye), pixel.a);
+         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal, v_eye LIGHTLOOP_BAKEUV_ARG), pixel.a);
       #else
-         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal), pixel.a);
+         color = vec4(lightLoop(v_worldPos, N, V, diffuse, glossy, specular, edge, doMetal LIGHTLOOP_BAKEUV_ARG), pixel.a);
       #endif
 
       BRANCH if (color.a < 1.0) // We may not opacify if we already are opaque

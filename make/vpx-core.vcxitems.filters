@@ -13,6 +13,9 @@
     <Filter Include="audio">
       <UniqueIdentifier>{fc16eece-2096-4e44-bad4-380f77d82bef}</UniqueIdentifier>
     </Filter>
+    <Filter Include="bake">
+      <UniqueIdentifier>{6dd8f2a1-9f4e-4c30-8a04-63ad0df3db21}</UniqueIdentifier>
+    </Filter>
     <Filter Include="core">
       <UniqueIdentifier>{fc16eece-2096-4e44-bad4-378fa9352bef}</UniqueIdentifier>
     </Filter>
@@ -96,6 +99,9 @@
     </Filter>
     <Filter Include="third-party\tinyxml2">
       <UniqueIdentifier>{e926a8a0-9840-4ba3-881d-b65d8fa8a873}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="third-party\xatlas">
+      <UniqueIdentifier>{7b2f8ad1-6e4c-4f52-9f31-9f0d2f65a910}</UniqueIdentifier>
     </Filter>
     <Filter Include="third-party\hid">
       <UniqueIdentifier>{cf396ea5-cdf8-413a-898a-64af235ed010}</UniqueIdentifier>
@@ -218,6 +224,30 @@
     </ClCompile>
     <ClCompile Include="$(SolutionDir)/../../src/audio/SpatialAudio.cpp">
       <Filter>audio</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeBvh.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuBake.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeGpuScene.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeRuntime.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeScene.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeSurface.cpp">
+      <Filter>bake</Filter>
+    </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../src/bake/BakeUV.cpp">
+      <Filter>bake</Filter>
     </ClCompile>
     <ClCompile Include="$(SolutionDir)/../../src/core/editablereg.cpp">
       <Filter>core</Filter>
@@ -1311,6 +1341,9 @@
     <ClCompile Include="$(SolutionDir)/../../third-party/include/tinyxml2/tinyxml2.cpp">
       <Filter>third-party\tinyxml2</Filter>
     </ClCompile>
+    <ClCompile Include="$(SolutionDir)/../../third-party/include/xatlas/xatlas.cpp">
+      <Filter>third-party\xatlas</Filter>
+    </ClCompile>
     <ClCompile Include="$(SolutionDir)/../../third-party/include/bc6h/basisu_bc6h.cpp">
       <Filter>third-party\bc6h</Filter>
     </ClCompile>
@@ -1381,6 +1414,30 @@
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/audio/SpatialAudio.h">
       <Filter>audio</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeBvh.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeEnvironmentAO.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuBake.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeGpuScene.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeRuntime.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeScene.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeSurface.h">
+      <Filter>bake</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/bake/BakeUV.h">
+      <Filter>bake</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/core/AppCommands.h">
       <Filter>core</Filter>
@@ -1767,6 +1824,9 @@
       <Filter>physics\cabinet</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/renderer/Anaglyph.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../src/renderer/AOMode.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../src/renderer/AreaTex.h">
@@ -2710,6 +2770,9 @@
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../third-party/include/tinyxml2/tinyxml2.h">
       <Filter>third-party\tinyxml2</Filter>
+    </ClInclude>
+    <ClInclude Include="$(SolutionDir)/../../third-party/include/xatlas/xatlas.h">
+      <Filter>third-party\xatlas</Filter>
     </ClInclude>
     <ClInclude Include="$(SolutionDir)/../../third-party/include/win32xx/include/default_resource.h">
       <Filter>third-party\Win32xx</Filter>

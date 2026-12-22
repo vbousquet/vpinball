@@ -145,11 +145,11 @@ vec3 DoEnvmapGlossy(const vec2 Ruv, const vec3 irradiance, const vec3 glossy, co
 }
 
 //!! PI?
-vec3 DoEnvmap2ndLayer(const vec3 color1stLayer, const vec3 pos, const vec3 N, const vec3 V, const float NdotV, const vec2 Ruv, const vec3 specular)
+vec3 DoEnvmap2ndLayer(const vec3 color1stLayer, const vec3 pos, const vec3 N, const vec3 V, const float NdotV, const vec2 Ruv, const vec3 specular, const float visibility)
 {
    const vec3 w = FresnelSchlick(specular, NdotV, Roughness_WrapL_Edge_Thickness.z); //!! ?
    const vec3 env = texNoLod(tex_env, Ruv).xyz;
-   return mix(color1stLayer, env*fenvEmissionScale_TexWidth.x, w); // weight (optional) lower diffuse/glossy layer with clearcoat/specular
+   return mix(color1stLayer, env*fenvEmissionScale_TexWidth.x*visibility, w); // weight (optional) lower diffuse/glossy layer with clearcoat/specular
 }
 
 // ////////////////////////////////////////////////////////////////////////////
@@ -163,10 +163,15 @@ vec3 DoEnvmap2ndLayer(const vec3 color1stLayer, const vec3 pos, const vec3 N, co
 //   Glossy is performed with an approximation of the BRDF and the roughness parameter (envmap mip levels prefiltered with the glossy lobe).
 //   Specular just does a plain lookup in the envmap.
 // - Backside (normal pointing away) is lighted as well as front facing (needed since quite a lot of tables feature wrong normals, or for transparents with 2 pass rendering)
-#ifdef STEREO
-vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal, const float v_eye) // input vectors (N,V) are normalized for BRDF evals
+#ifdef BAKE_UV
+   #define LIGHTLOOP_BAKEUV_PARAM , const vec2 bakeUv
 #else
-vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal) // input vectors (N,V) are normalized for BRDF evals
+   #define LIGHTLOOP_BAKEUV_PARAM
+#endif
+#ifdef STEREO
+vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal, const float v_eye LIGHTLOOP_BAKEUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
+#else
+vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, const vec3 specular, const float edge, const bool is_metal LIGHTLOOP_BAKEUV_PARAM) // input vectors (N,V) are normalized for BRDF evals
 #endif
 {
    vec3 color = vec3_splat(0.0);
@@ -211,22 +216,35 @@ vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, 
    // trafo back to world for lookup into world space envmap // actually: mul(vec4(N,0.0), mViewInverseInverseTranspose), but optimized to save one matrix
    // mView is always an orthonormal matrix, so no need to normalize after transform
    const vec3 Nw = /*normalize*/(( mul(vec4(N,0.0), mView) ).xyz);
+   vec3 envLookupN = Nw;
+   float envVisibility = 1.0;
+#ifdef BAKE_UV
+   // Baked environment occlusion/bent normal, sampled directly in the bake atlas through the
+   // receiver's own bake UVs (texel data is valid by construction for bake-aware meshes).
+   BRANCH if (u_bakeParams.w != 0.0)
+   {
+      const vec4 bakeData = texNoLod(tex_bake_atlas, bakeUv);
+      envVisibility = saturate(1.0 - max(u_bakeParams.x, 0.0) * (1.0 - bakeData.a));
+      const vec3 bentPlayfield = normalize(bakeData.rgb * 2.0 - vec3_splat(1.0));
+      envLookupN = normalize(mul(u_bakeNormalMatrix, vec4(bentPlayfield, 0.0)).xyz);
+   }
+#endif
    const bool diffuseEnv = !is_metal && (diffuseMax > 0.0);
    const float glossyLevelHeight = EnvmapGlossyLevelHeight(Roughness_WrapL_Edge_Thickness.x);
    // The diffuse irradiance is read once, for the diffuse lighting and the glossy lighting of the roughest powers
    vec3 irradiance = vec3_splat(0.);
    BRANCH if (diffuseEnv || ((glossyMax > 0.0) && (glossyLevelHeight < 2.0)))
-      irradiance = texNoLod(tex_diffuse_env, ray_to_equirectangular_uv(Nw)).xyz;
+      irradiance = texNoLod(tex_diffuse_env, ray_to_equirectangular_uv(envLookupN)).xyz;
    if (diffuseEnv)
-      color += diffuse * irradiance * fenvEmissionScale_TexWidth.x; // as DoEnvmapDiffuse
+      color += diffuse * irradiance * fenvEmissionScale_TexWidth.x * envVisibility; // as DoEnvmapDiffuse
    BRANCH if ((glossyMax > 0.0) || (specularMax > 0.0))
    {
       const vec3 R = /*normalize*/(( mul(vec4(((2.0*NdotV)*N - V),0.0), mView) ).xyz); // reflect(-V,N), to world space as Nw
       const vec2 Ruv = ray_to_equirectangular_uv(R);
       if (glossyMax > 0.0)
-         color += DoEnvmapGlossy(Ruv, irradiance, glossy, glossyLevelHeight, NdotV, edge, Roughness_WrapL_Edge_Thickness.x);
+         color += DoEnvmapGlossy(Ruv, irradiance, glossy, glossyLevelHeight, NdotV, edge, Roughness_WrapL_Edge_Thickness.x) * envVisibility;
       if (specularMax > 0.0)
-         color = DoEnvmap2ndLayer(color, pos, N, V, NdotV, Ruv, specular);
+         color = DoEnvmap2ndLayer(color, pos, N, V, NdotV, Ruv, specular, envVisibility);
    }
 
    return /*Gamma(ToneMap(*/color/*))*/;

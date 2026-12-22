@@ -322,6 +322,7 @@ enum VertexFormat
 {
    VF_POS_TEX,
    VF_POS_NORMAL_TEX,
+   VF_POS_NORMAL_TEX2, // position + normal + 2 UV sets, used for bake-aware render meshes (BGFX only)
    VF_IMGUI
 };
 
@@ -357,6 +358,30 @@ public:
    // Texture coordinates (0)
    float tu;
    float tv;
+};
+
+// Position + normal + 2 texture coordinate sets, used by bake-aware render meshes which carry
+// the bake atlas UVs in the second set. Render-only, never serialized. Uses VF_POS_NORMAL_TEX2.
+class Vertex3D_Tex2 final
+{
+public:
+   // Position
+   float x;
+   float y;
+   float z;
+
+   // Normals
+   float nx;
+   float ny;
+   float nz;
+
+   // Texture coordinates (0)
+   float tu;
+   float tv;
+
+   // Texture coordinates (1): bake atlas UV
+   float tu1;
+   float tv1;
 };
 
 // UI vertex format matching ImDrawVert (position.xy, uv, packed RGBA color): it allows

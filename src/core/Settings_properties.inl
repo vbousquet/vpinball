@@ -194,6 +194,9 @@ PropBool(Player, UseNVidiaAPI, "Alternative Depth Buffer"s, "Use NVidia API to m
 PropBool(Player, SoftwareVertexProcessing, "Software Vertex Processing"s, "Activate this on DirectX 9 only, if you have issues using an old Intel graphics chip"s, false);
 PropBool(Player, DisableAO, "Disable Ambient Occlusion"s, ""s, false);
 PropBool(Player, DynamicAO, "Dynamic Ambient Occlusion"s, ""s, true);
+PropEnum(Player, BakeAOEngine, "Baked AO Engine"s,
+   "Compute engine used for baked ambient occlusion.\n'Automatic' uses the GPU when supported and falls back to the CPU otherwise.\nThe CPU engine is the reference implementation and always available."s,
+   int, 0, "Automatic"s, "CPU"s, "GPU"s);
 PropEnum(Player, PFReflection, "Reflection Quality"s,
    "Limit the quality of reflections for better performance.\n'Dynamic' is recommended and will give the best results, but may harm performance.\n'Static Only' has no performance cost (except for VR rendering).\nOther options feature different trade-offs between quality and performance."s,
    int, 5, "Disable Reflections"s, "Balls Only"s, "Static Only"s, "Static & Balls"s, "Static & Unsynced Dynamic"s, "Dynamic"s);

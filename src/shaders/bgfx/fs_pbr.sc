@@ -12,9 +12,12 @@
 // - TRANSPARENT variant outputs premultiplied radiance (ONE/INVSRC_ALPHA blend state)
 //
 // Defines: TEX (base color texture), AT (alpha test), TRANSPARENT (premultiplied blend output),
-//          CLIP, STEREO
+//          BAKE_UV (baked environment occlusion/bent normals from the bake atlas), CLIP, STEREO
 
 $input v_worldPos, v_tablePos, v_normal, v_texcoord0
+#ifdef BAKE_UV
+    $input v_bakeUV
+#endif
 #ifdef STEREO
     $input v_eye
 #endif
@@ -33,6 +36,11 @@ SAMPLER2D      (tex_env, 1); // envmap
 SAMPLER2D      (tex_diffuse_env, 2); // envmap radiance
 SAMPLER2D      (tex_base_normalmap, 4); // normal map
 SAMPLER2D      (tex_pbr_orm, 8); // packed occlusion/roughness/metallic map
+#ifdef BAKE_UV
+SAMPLER2D      (tex_pbr_bake_atlas, 3); // baked AO/bent-normal atlas, sampled with the receiver bake UVs
+uniform vec4 u_bakeParams; // x: AO strength, w: bake shading enable
+uniform mat4 u_bakeNormalMatrix; // playfield-space bent normal to the shading frame
+#endif
 SAMPLER2D      (tex_pbr_emission, 9); // emission map
 SAMPLER2D      (tex_pbr_dfg, 11); // GGX split-sum DFG LUT
 SAMPLER2D      (tex_pbr_lights, 12); // packed light records + cluster grid + index list (RGBA32F, texel fetch)
@@ -105,14 +113,26 @@ vec3 pbr_normal_map(const vec3 N, const vec3 pos, const vec2 uv)
 }
 
 // Lambertian diffuse split-sum weight: the irradiance is preconvolved with /PI baked in
-#ifdef STEREO
-vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const float ao, const float v_eye)
+#ifdef BAKE_UV
+   #define PBR_BENT_PARAM , const vec3 bentW
+   #define PBR_BENT_ARG , bentW
 #else
-vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const float ao)
+   #define PBR_BENT_PARAM
+   #define PBR_BENT_ARG
+#endif
+#ifdef STEREO
+vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const float ao, const float v_eye PBR_BENT_PARAM)
+#else
+vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const float ao PBR_BENT_PARAM)
 #endif
 {
    // trafo back to world for lookup into world space envmap (mView is orthonormal, no need to normalize)
-   const vec3 wN = mul(vec4(N, 0.0), mView).xyz;
+   vec3 wN = mul(vec4(N, 0.0), mView).xyz;
+   #ifdef BAKE_UV
+      // Redirect the irradiance lookup toward the least occluded direction.
+      BRANCH if (dot(bentW, bentW) > 0.5)
+         wN = bentW;
+   #endif
    const vec3 env = texNoLod(tex_diffuse_env, ray_to_equirectangular_uv(wN)).xyz;
    return albedo * kd * (env * fenvEmissionScale_TexWidth.x + cAmbient_LightRange.xyz) * ao;
 }
@@ -259,8 +279,19 @@ void main() {
    }
    const float metallic = saturate(orm.z * pbrMetallicFactor);
    const float roughness = clamp(orm.y * pbrRoughnessFactor, 0.045, 1.0);
-   const float occlusion = saturate(orm.x * pbrOcclusionFactor);
+   float occlusion = saturate(orm.x * pbrOcclusionFactor);
    const float transmission = pbrTransmission * orm.w;
+   #ifdef BAKE_UV
+      // Baked environment occlusion and bent normal of the receiver. Transparent receivers are not baked;
+      // their materials use the plain PBR variants, so valid receiver texels are guaranteed here.
+      vec3 bentW = vec3_splat(0.0);
+      BRANCH if (u_bakeParams.w != 0.0)
+      {
+         const vec4 bakeData = texNoLod(tex_pbr_bake_atlas, v_bakeUV);
+         occlusion *= saturate(1.0 - max(u_bakeParams.x, 0.0) * (1.0 - bakeData.a));
+         bentW = normalize(mul(u_bakeNormalMatrix, vec4(normalize(bakeData.rgb * 2.0 - vec3_splat(1.0)), 0.0)).xyz);
+      }
+   #endif
 
    // Shading normal (the normal map may be bound on untextured PBR materials too, hence not guarded by TEX)
    const vec3 V = -normalize(v_worldPos);
@@ -299,9 +330,9 @@ void main() {
    {
       const vec3 kd = saturate(vec3_splat(1.0) - W);
       #ifdef STEREO
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye);
+         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG);
       #else
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion);
+         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG);
       #endif
       spec = W * envSpec;
 

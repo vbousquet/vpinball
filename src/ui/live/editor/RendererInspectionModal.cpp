@@ -6,6 +6,7 @@
 #include "ui/live/EditorUI.h"
 #include "ui/live/LiveUI.h"
 #include "ViewportPane.h"
+#include "bake/BakeRuntime.h"
 
 // Title (used as Id) of the modal dialog
 #define ID_RENDERER_INSPECTION "Renderer Inspection"
@@ -51,8 +52,13 @@ void RendererInspectionModal::Render()
       ImGui::RadioButton("Static prerender pass", &m_passSelection, IF_STATIC_ONLY);
       ImGui::RadioButton("Dynamic render pass", &m_passSelection, IF_DYNAMIC_ONLY);
       ImGui::RadioButton("Transmitted light pass", &m_passSelection, IF_LIGHT_BUFFER_ONLY);
-      if (m_editor.m_player->m_renderer->GetAOMode() != 0)
+      if (m_editor.m_player->m_renderer->GetAOMode() != 0 && m_editor.m_player->m_renderer->GetAOMode() != 3)
          ImGui::RadioButton("Ambient Occlusion pass", &m_passSelection, IF_AO_ONLY);
+#if defined(ENABLE_BGFX)
+      ImGui::RadioButton("Bake UV layer", &m_passSelection, IF_BAKE_UV);
+      ImGui::RadioButton("Bake AO layer", &m_passSelection, IF_BAKE_AO);
+      ImGui::RadioButton("Bake bent-normal layer", &m_passSelection, IF_BAKE_BENT_NORMAL);
+#endif
       for (size_t i = 0; i < m_editor.m_table->m_vrenderprobe.size(); i++)
       {
          ImGui::RadioButton(m_editor.m_table->m_vrenderprobe[i]->GetName().c_str(), &m_passSelection, 100 + (int)i);
@@ -66,6 +72,46 @@ void RendererInspectionModal::Render()
          m_editor.m_player->m_infoMode = IF_RENDER_PROBES;
          m_editor.m_player->m_infoProbeIndex = m_passSelection - 100;
       }
+
+#if defined(ENABLE_BGFX)
+      if (m_passSelection == IF_BAKE_UV || m_passSelection == IF_BAKE_AO || m_passSelection == IF_BAKE_BENT_NORMAL)
+      {
+         BakeRuntime *const bakeRuntime = m_editor.m_renderer->GetBakeRuntime();
+         const BakeRuntime::Status bake = bakeRuntime->GetStatus();
+         const char *state = "Idle";
+         switch (bake.state)
+         {
+         case BakeRuntime::State::Idle: state = "Idle"; break;
+         case BakeRuntime::State::Debounce: state = "Waiting for static scene edits"; break;
+         case BakeRuntime::State::Preparing: state = "Preparing UV atlas"; break;
+         case BakeRuntime::State::Baking: state = "Raytracing environment AO"; break;
+         case BakeRuntime::State::Complete: state = "Complete"; break;
+         case BakeRuntime::State::Error: state = "Error"; break;
+         }
+         ImGui::SeparatorText("Bake layer");
+         ImGui::Text("State: %s", state);
+         ImGui::ProgressBar(bake.progress, ImVec2(-1.f, 0.f));
+         if (bake.width != 0 && bake.height != 0)
+         {
+            ImGui::Text("Atlas: %ux%u (%.1f%% used)", bake.width, bake.height, bake.utilization * 100.f);
+            ImGui::Text("Receiver texels: %llu  Rays: %llu", static_cast<unsigned long long>(bake.receiverTexels), static_cast<unsigned long long>(bake.emittedRays));
+            ImGui::Text("Times: extract %.1fms, prepare %.1fms, bake %.2fs", bake.extractionSeconds * 1000.0, bake.prepareSeconds * 1000.0, bake.bakeSeconds);
+            ImGui::Text("AO min/mean/max: %.3f / %.3f / %.3f", bake.minAO, bake.meanAO, bake.maxAO);
+         }
+         if (!bake.error.empty())
+            ImGui::TextWrapped("Error: %s", bake.error.c_str());
+         if (ImGui::Button("Rebuild bake"))
+            bakeRuntime->Invalidate();
+
+         ImTextureID atlas = m_passSelection == IF_BAKE_UV ? bakeRuntime->GetUvSampler() : bakeRuntime->GetAOSampler();
+         if (atlas)
+         {
+            const float width = max(32.f, ImGui::GetContentRegionAvail().x);
+            const float scale = width / static_cast<float>(max(1, atlas->GetWidth()));
+            ImGui::Image(atlas, ImVec2(width, static_cast<float>(atlas->GetHeight()) * scale));
+         }
+      }
+#endif
       ImGui::NewLine();
 
       // Latency timing table

@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "GraphicSettingsPage.h"
 
+#include "renderer/AOMode.h"
 #include "renderer/Renderer.h"
 #include "ui/live/LiveUI.h"
 
@@ -323,19 +324,17 @@ void GraphicSettingsPage::BuildPage()
 
    AddItem(std::make_unique<InGameUIItem>(InGameUIItem::LabelType::Header, "Performance & Troubleshooting"s));
 
+#if defined(ENABLE_BGFX)
+   const vector<string> aoModes { "Disabled"s, "Static"s, "Dynamic"s, "Baked"s };
+#else
+   const vector<string> aoModes { "Disabled"s, "Static"s, "Dynamic"s, "Baked (unsupported)"s };
+#endif
    AddItem(std::make_unique<InGameUIItem>(
       VPX::Properties::EnumPropertyDef(""s, ""s, "Ambient Occlusion"s,
-         "Limit the quality of ambient occlusion for better performance.\r\nDynamic is the better with contact shadows for dynamic objects but higher performance requirements"s, false, 0, 0,
-         vector { "Disabled"s, "Static"s, "Dynamic"s }),
+         "Limit the quality of ambient occlusion for better performance.\r\nDynamic is the better with contact shadows for dynamic objects but higher performance requirements.\r\nBaked progressively raytraces static environment occlusion during play; it requires the BGFX renderer."s,
+         false, 0, 0, aoModes),
       [this]() { return m_player->m_renderer->GetSelectedAOMode(); }, // Live
-      [this](const Settings& settings)
-      {
-         if (settings.GetPlayer_DisableAO())
-            return 0;
-         if (settings.GetPlayer_DynamicAO())
-            return 2;
-         return 1;
-      }, // Stored
+      [this](const Settings& settings) { return static_cast<int>(DecodeAOMode(settings.GetPlayer_DisableAO(), settings.GetPlayer_DynamicAO())); }, // Stored
       [this](int, int v) { m_player->m_renderer->SetAOMode(v); },
       [](Settings& settings)
       {
@@ -344,8 +343,11 @@ void GraphicSettingsPage::BuildPage()
       },
       [](int v, Settings& settings, bool asTableOverride)
       {
-         settings.SetPlayer_DisableAO(v == 0, asTableOverride);
-         settings.SetPlayer_DynamicAO(v == 2, asTableOverride);
+         bool disableAO = false;
+         bool dynamicAO = false;
+         EncodeAOMode(static_cast<AOMode>(v), disableAO, dynamicAO);
+         settings.SetPlayer_DisableAO(disableAO, asTableOverride);
+         settings.SetPlayer_DynamicAO(dynamicAO, asTableOverride);
       }));
 
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)

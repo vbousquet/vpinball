@@ -70,6 +70,7 @@
     <ClCompile Include="../../tests/input/test-plunger-kalman.cpp" />
     <ClCompile Include="../../tests/input/test-scancodes.cpp" />
     <ClCompile Include="../../tests/input/test-sensormapping.cpp" />
+    <ClCompile Include="../../tests/misc/test-bake-environment.cpp" />
     <ClCompile Include="../../tests/misc/test-bc6h.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug_GL|Win32'">true</ExcludedFromBuild>
@@ -138,6 +139,7 @@
     <ClCompile Include="../../tests/plugins/plugins/test-resuriresolver.cpp" />
     <ClCompile Include="../../tests/plugins/upscaledmd/test-upscalers.cpp" />
     <ClCompile Include="../../tests/render/test-base-render.cpp" />
+    <ClCompile Include="../../tests/render/test-bake-gpu.cpp" />
     <ClCompile Include="../../tests/render/test-ball-lights-render.cpp" />
     <ClCompile Include="../../tests/render/test-envmap-render.cpp" />
     <ClCompile Include="../../tests/render/test-mirror-render.cpp" />
