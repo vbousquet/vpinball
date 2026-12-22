@@ -17,7 +17,7 @@
   "elasticity_falloff": 0.0,
   "friction": 0.0,
   "scatter_angle": 0.0,
-  "metallic": 1.0,
+  "metallic": 0.0,
   "occlusion": 1.0,
   "emission_color": 0,
   "emission_intensity": 1.0
