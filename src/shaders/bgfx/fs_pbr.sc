@@ -8,6 +8,7 @@
 // - indirect diffuse lighting from the prefiltered irradiance envmap (tex_diffuse_env)
 // - indirect specular from the envmap mip chain (tex_env), evaluated in-shader and weighted by the split-sum approximation
 //   (DFG LUT + multiscattering compensation + Lagarde's specular occlusion)
+// - thin-surface translucency: backlit transmission through printed/clear plastics, masked by the ORM alpha channel
 // - TRANSPARENT variant outputs premultiplied radiance (ONE/INVSRC_ALPHA blend state)
 //
 // Defines: TEX (base color texture), AT (alpha test), TRANSPARENT (premultiplied blend output),
@@ -81,9 +82,10 @@ uniform vec4 pbrFactors;
 #define pbrRoughnessFactor (pbrFactors.z)
 
 uniform vec4 pbrEmission; // rgb: emission color, w: emission intensity
-uniform vec4 pbrMapFlags; // x: ORM map bound, y: emission map bound
+uniform vec4 pbrMapFlags; // x: ORM map bound, y: emission map bound, z: thin surface transmission (material wrap lighting)
 #define hasORMMap      (pbrMapFlags.x != 0.0)
 #define hasEmissionMap (pbrMapFlags.y != 0.0)
+#define pbrTransmission (pbrMapFlags.z)
 
 uniform vec4 pbrLightGrid;  // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
 uniform vec4 pbrLightGrid2; // x: cell count y, y: light count
@@ -150,8 +152,11 @@ vec4 pbr_light_texel(const int idx)
    return texelFetch(tex_pbr_lights, ivec2(idx & 255, idx >> 8), 0);
 }
 
-vec3 pbr_direct_light(const vec3 wN, const vec3 wV, const vec3 wPos, const vec3 diffuse, const vec3 F0, const float roughness)
+// Returns the diffuse and transmitted direct light; specular reflection is accumulated apart in specOut, since a
+// see-through part reflects it whatever its coverage (like the indirect specular, it is not modulated by alpha)
+vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 wPos, const vec3 diffuse, const vec3 F0, const float roughness, const float alpha, const float transmission, out vec3 specOut)
 {
+   specOut = vec3_splat(0.0);
    const vec2 cellf = clamp((wPos.xy - pbrLightGrid.xy) * pbrLightGrid.z, vec2_splat(0.0),
       vec2(pbrLightGrid.w - 1.0, pbrLightGrid2.x - 1.0));
    const vec4 cell = pbr_light_texel(512 + int(cellf.y) * int(pbrLightGrid.w) + int(cellf.x));
@@ -174,8 +179,17 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wV, const vec3 wPos, const vec3 
       if (x <= 0.0)
          continue;
       const vec3 l = dl * inversesqrt(dist2);
-      const float NdotL = saturate(dot(wN, l));
-      if (NdotL <= 0.0)
+      // Thin surface translucency (printed plastics): a light behind the surface transmits through it, see below
+      const float NdotLraw = dot(wN, l);
+      const float NdotL = saturate(NdotLraw);
+      if (NdotL <= 0.0 && (NdotLraw >= 0.0 || transmission <= 0.0))
+         continue;
+      // The geometric normal wNg (no normal map) decides the side of the surface a light is on. An opaque surface
+      // without transmission gets nothing from a light behind it, however the shading normal leans (faded over ~3 deg
+      // so no terminator seam shows). See-through and transmissive surfaces keep the light from behind.
+      const float gNdotLraw = dot(wNg, l);
+      const float gFade = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLraw * 20.0);
+      if (gFade <= 0.0)
          continue;
       const vec3 h = normalize(l + wV);
       const float NdotH = saturate(dot(wN, h));
@@ -187,7 +201,22 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wV, const vec3 wPos, const vec3 
       const float gv = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
       const float gl = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
       const float G = 0.5 / max(gv + gl, 1e-6);
-      acc += (diffuse * (vec3_splat(1.0) - F) * (1.0 / PI) + D * F * G) * (lCol * (x * x / dist2)) * NdotL;
+      const vec3 light = lCol * (x * x / dist2);
+      const vec3 spec = D * F * G * light * NdotL * step(0.0, NdotLraw);
+      // Thin surface translucency: the transmitted fraction of the light arriving on the far side leaves this side
+      // diffusely, filtered by the surface colour (printed ink: dark ink passes little, white flood glows). Light ink
+      // scatters wider through a wrapped lobe. Clear plastics additionally show a view-dependent transmission cone
+      // toward the light (the bulb seen through the sheet), widening as roughness frosts the surface.
+      float transmitted = 0.0;
+      BRANCH if (NdotLraw < 0.0)
+      {
+         const float wrap = 0.4 * dot(diffuse, vec3(0.2126, 0.7152, 0.0722));
+         const vec3 l2 = normalize(-l + wN * 0.5);
+         const float lobe = pow(saturate(dot(wV, l2)), exp2(mix(12.0, 2.0, roughness)));
+         transmitted = transmission * saturate((wrap - NdotLraw) / (1.0 + wrap) + lobe * (1.0 - roughness));
+      }
+      acc += gFade * (diffuse * ((vec3_splat(1.0) - F) * NdotL + transmitted) * (1.0 / PI)) * light;
+      specOut += gFade * spec;
    }
    return acc;
 }
@@ -218,17 +247,20 @@ void main() {
    #endif
 
    // Occlusion / roughness / metallic
-   vec3 orm = vec3(1.0, 1.0, 1.0);
+   // The ORM map's alpha masks the thin surface transmission (1 = the material's, 0 = none): a printed plastic with a
+   // backing passes light only through its unbacked windows (like glTF KHR_materials_transmission's mask)
+   vec4 orm = vec4(1.0, 1.0, 1.0, 1.0);
    BRANCH if (hasORMMap)
    {
       if (noMipMaps)
-         orm = texNoLod(tex_pbr_orm, v_texcoord0).xyz;
+         orm = texNoLod(tex_pbr_orm, v_texcoord0);
       else
-         orm = texture2D(tex_pbr_orm, v_texcoord0).xyz;
+         orm = texture2D(tex_pbr_orm, v_texcoord0);
    }
    const float metallic = saturate(orm.z * pbrMetallicFactor);
    const float roughness = clamp(orm.y * pbrRoughnessFactor, 0.045, 1.0);
    const float occlusion = saturate(orm.x * pbrOcclusionFactor);
+   const float transmission = pbrTransmission * orm.w;
 
    // Shading normal (the normal map may be bound on untextured PBR materials too, hence not guarded by TEX)
    const vec3 V = -normalize(v_worldPos);
@@ -238,7 +270,12 @@ void main() {
    // Flip normal in case of backside lighting (same as legacy shading)
    if (dot(N, V) < 0.0)
       N = -N;
+   // Geometric normal (no normal map), facing the viewer: it tells which side of the surface a direct light is on
+   vec3 Ng = normalize(v_normal);
+   if (dot(Ng, V) < 0.0)
+      Ng = -Ng;
 
+   const float alpha = base.a * staticColor_Alpha.a;
    const vec3 albedo = base.rgb;
    const vec3 F0 = mix(vec3_splat(0.04), albedo, metallic);
    const vec3 diffuse = albedo * (1.0 - metallic);
@@ -252,6 +289,7 @@ void main() {
    #endif
    vec3 color = vec3_splat(0.0);
    vec3 spec = vec3_splat(0.0);
+   vec3 directSpec = vec3_splat(0.0);
 
    if (fDisableLighting_top_below.x != 0.0)
    { // Lighting disabled: fully emissive backward compatible behavior (unlit, twice the albedo)
@@ -271,8 +309,9 @@ void main() {
       BRANCH if (pbrLightGrid2.y > 0.0)
       {
          const vec3 wN = mul(vec4(N, 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
+         const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
          const vec3 wV = normalize(cCameraPosWorld - v_tablePos);
-         color += pbr_direct_light(wN, wV, v_tablePos, diffuse, F0, roughness);
+         color += pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission, directSpec);
       }
    }
 
@@ -280,8 +319,15 @@ void main() {
    {
       const vec3 light_dir = v_tablePos.xyz - lightCenter_doShadow.xyz;
       const float light_dist = length(light_dir);
-      color.rgb *= get_light_ball_shadow(lightCenter_doShadow.xyz, light_dir, light_dist);
+      const float ballShadow = get_light_ball_shadow(lightCenter_doShadow.xyz, light_dir, light_dist);
+      color.rgb *= ballShadow;
+      directSpec *= ballShadow;
    }
+   #ifdef TRANSPARENT
+      spec += directSpec; // reflects at full strength on a see-through part, like the indirect specular
+   #else
+      color += directSpec;
+   #endif
 
    // Emission
    vec3 emission = pbrEmission.rgb * pbrEmission.w;
@@ -294,7 +340,6 @@ void main() {
    }
    color += emission;
 
-   const float alpha = base.a * staticColor_Alpha.a;
    color *= staticColor_Alpha.rgb;
    spec *= staticColor_Alpha.rgb;
 
