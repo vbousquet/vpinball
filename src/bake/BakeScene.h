@@ -42,6 +42,18 @@ struct BakeScene
       uint32_t indexCount = 0;
    };
 
+   struct LightEntry
+   {
+      // Extraction-transient owner, only compared for equality when the runtime light list is built.
+      const IEditable *owner = nullptr;
+      string name;
+      float posX = 0.f, posY = 0.f, posZ = 0.f;
+      float colorR = 1.f, colorG = 1.f, colorB = 1.f;
+      float intensity = 0.f;
+      float falloff = 1.f;
+      float emitterRadius = 0.f;
+   };
+
    struct Stats
    {
       size_t partCount = 0;
@@ -53,6 +65,7 @@ struct BakeScene
       size_t skippedInvisibleCount = 0;
       size_t skippedUnsupportedCount = 0;
       size_t skippedEmptyCount = 0;
+      size_t lightCount = 0;
       vector<string> unsupportedPartNames;
    };
 
@@ -73,6 +86,7 @@ struct BakeScene
    vector<PartSpan> parts;
    vector<MaterialData> materials;
    vector<TextureData> textures;
+   vector<LightEntry> lights; // static emitter parameters of PBR lights, indexed as the runtime bake light index
    Stats stats;
 
    static std::unique_ptr<BakeScene> Extract(PinTable *table);

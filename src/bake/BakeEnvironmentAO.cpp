@@ -266,7 +266,8 @@ BakeAOSample SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const 
 
 } // namespace
 
-float BakeEnvironmentAO::ShadowTransmittance(const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent)
+float BakeEnvironmentAO::ShadowTransmittance(
+   const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent, const uint32_t skipPartIndex)
 {
    if (hitTranslucent)
       *hitTranslucent = false;
@@ -278,12 +279,25 @@ float BakeEnvironmentAO::ShadowTransmittance(const BakeScene &scene, const BakeB
    float transmittance = 1.f;
    Vertex3Ds ro = origin;
    float remaining = maxDistance;
+   bool receiverSkipped = false;
    for (int crossing = 0; crossing < 8 && remaining > stepEpsilon * 2.f && transmittance > transmittanceEpsilon; crossing++)
    {
       BakeBvh::Hit hit;
       hit.dist = remaining;
       if (!bvh.Intersect(ro, direction, remaining, hit))
          break;
+      if (!receiverSkipped && skipPartIndex != 0xffffffffu && hit.tri < scene.triPartIndex.size() && scene.triPartIndex[hit.tri] == skipPartIndex)
+      {
+         // Direct-light rays toward the back side of a receiver must cross that receiver once without
+         // self-shadowing; other parts (and later re-entry into the receiver) still occlude.
+         const float advance = hit.dist + stepEpsilon;
+         ro.x += direction.x * advance;
+         ro.y += direction.y * advance;
+         ro.z += direction.z * advance;
+         remaining -= advance;
+         receiverSkipped = true;
+         continue;
+      }
       if (hit.dist <= stepEpsilon)
       {
          float hitNX, hitNY, hitNZ;

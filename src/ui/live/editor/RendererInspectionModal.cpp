@@ -84,7 +84,7 @@ void RendererInspectionModal::Render()
          case BakeRuntime::State::Idle: state = "Idle"; break;
          case BakeRuntime::State::Debounce: state = "Waiting for static scene edits"; break;
          case BakeRuntime::State::Preparing: state = "Preparing UV atlas"; break;
-         case BakeRuntime::State::Baking: state = "Raytracing environment AO"; break;
+         case BakeRuntime::State::Baking: state = "Raytracing occlusion"; break;
          case BakeRuntime::State::Complete: state = "Complete"; break;
          case BakeRuntime::State::Error: state = "Error"; break;
          }
@@ -95,6 +95,8 @@ void RendererInspectionModal::Render()
          {
             ImGui::Text("Atlas: %ux%u (%.1f%% used)", bake.width, bake.height, bake.utilization * 100.f);
             ImGui::Text("Receiver texels: %llu  Rays: %llu", static_cast<unsigned long long>(bake.receiverTexels), static_cast<unsigned long long>(bake.emittedRays));
+            ImGui::Text("Direct lights: %u baked, %llu texels, %llu truncated, %llu rays", bake.bakedLightCount, static_cast<unsigned long long>(bake.bakedLightTexels),
+               static_cast<unsigned long long>(bake.truncatedLightTexels), static_cast<unsigned long long>(bake.directLightRays));
             ImGui::Text("Times: extract %.1fms, prepare %.1fms, bake %.2fs", bake.extractionSeconds * 1000.0, bake.prepareSeconds * 1000.0, bake.bakeSeconds);
             ImGui::Text("AO min/mean/max: %.3f / %.3f / %.3f", bake.minAO, bake.meanAO, bake.maxAO);
          }

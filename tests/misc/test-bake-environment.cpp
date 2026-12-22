@@ -3,6 +3,7 @@
 #include "core/stdafx.h"
 #include "../vpx-test.h"
 
+#include "bake/BakeDirectLighting.h"
 #include "bake/BakeEnvironmentAO.h"
 #include "bake/BakeGpuScene.h"
 #include "bake/BakeUV.h"
@@ -117,6 +118,35 @@ BakeScene MakeCardScene(const float opacity, const bool opacityActive, const int
    for (int i = 0; i < cardCount; i++)
       AppendCard(scene, 20.f + static_cast<float>(i) * 15.f, opacity, opacityActive, "Card");
    return scene;
+}
+
+BakeScene::LightEntry MakeTestLight(const float x, const float y, const float z, const float intensity = 1.f, const float radius = 0.f)
+{
+   BakeScene::LightEntry light;
+   light.posX = x;
+   light.posY = y;
+   light.posZ = z;
+   light.colorR = 1.f;
+   light.colorG = 1.f;
+   light.colorB = 1.f;
+   light.intensity = intensity;
+   light.falloff = 100.f;
+   light.emitterRadius = radius;
+   return light;
+}
+
+BakeReceiverTexel MakeGroundTexel()
+{
+   BakeReceiverTexel texel;
+   texel.x = 0.f;
+   texel.y = 0.f;
+   texel.z = 0.f;
+   texel.nx = 0.f;
+   texel.ny = 0.f;
+   texel.nz = 1.f;
+   texel.partIndex = 0;
+   texel.chartIndex = 0;
+   return texel;
 }
 
 BakeScene MakeGroundScene()
@@ -255,6 +285,152 @@ TEST_CASE("Bake environment visibility kernel")
       CHECK(accumulatedBentY / accumulatedRays == doctest::Approx(fullSample.bentY).epsilon(1e-5));
       CHECK(accumulatedBentZ / accumulatedRays == doctest::Approx(fullSample.bentZ).epsilon(1e-5));
    }
+}
+
+TEST_CASE("Bake direct light visibility kernel")
+{
+   SUBCASE("an open point light is fully visible")
+   {
+      BakeScene scene = MakeGroundScene();
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] > 250);
+      CHECK(result.rays == 1);
+      CHECK(result.influencingLightCount == 1);
+   }
+
+   SUBCASE("opaque and translucent blockers attenuate a point light in order")
+   {
+      BakeScene opaqueScene = MakeGroundScene();
+      AppendHorizontalFloor(opaqueScene, 10.f);
+      opaqueScene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh opaqueBvh(opaqueScene.vertices, opaqueScene.indices);
+      const BakeDirectLighting::TexelResult opaque = BakeDirectLighting::BakeTexel(opaqueScene, opaqueBvh, MakeGroundTexel(), 123, 0.5f);
+      CHECK(opaque.visibility[0] < 5);
+
+      BakeScene translucentScene = MakeGroundScene();
+      AppendHorizontalFloor(translucentScene, 10.f);
+      const int materialIndex = translucentScene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      translucentScene.materials[materialIndex].opacity = 0.25f;
+      translucentScene.materials[materialIndex].opacityActive = true;
+      translucentScene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
+      BakeBvh translucentBvh(translucentScene.vertices, translucentScene.indices);
+      const BakeDirectLighting::TexelResult translucent = BakeDirectLighting::BakeTexel(translucentScene, translucentBvh, MakeGroundTexel(), 123, 0.5f);
+      CHECK(translucent.visibility[0] > opaque.visibility[0] + 100);
+      CHECK(translucent.visibility[0] < 230);
+   }
+
+   SUBCASE("a finite emitter integrates a penumbra")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendVerticalWall(scene, 0.f);
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f, 1.f, 10.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      BakeReceiverTexel texel = MakeGroundTexel();
+      texel.x = -5.f;
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, texel, 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] > 10);
+      CHECK(result.visibility[0] < 245);
+   }
+
+   SUBCASE("the four strongest overlapping lights are slotted and overflow is counted")
+   {
+      BakeScene scene = MakeGroundScene();
+      for (int i = 0; i < 6; i++)
+         scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f, static_cast<float>(i + 1)));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      CHECK(result.influencingLightCount == 6);
+      CHECK(result.lightIds[0] == 6);
+      CHECK(result.lightIds[1] == 5);
+      CHECK(result.lightIds[2] == 4);
+      CHECK(result.lightIds[3] == 3);
+   }
+
+   SUBCASE("back-side light rays do not self-shadow the receiver")
+   {
+      BakeScene scene = MakeGroundScene();
+      scene.lights.push_back(MakeTestLight(0.f, 0.f, -20.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      REQUIRE(result.lightIds[0] == 1);
+      CHECK(result.visibility[0] > 250);
+   }
+}
+
+TEST_CASE("Bake direct light postprocess keeps slot records coherent")
+{
+   constexpr uint32_t width = 8;
+   constexpr uint32_t height = 8;
+   BakeReceiverSurface surface;
+   surface.success = true;
+   surface.width = width;
+   surface.height = height;
+   surface.coverage.assign(width * height, 0);
+   surface.texels.resize(width * height);
+   const size_t center = 3 + 3 * width;
+   surface.coverage[center] = 1;
+   surface.texels[center].nz = 1.f;
+   for (BakeReceiverTexel &texel : surface.texels)
+   {
+      texel.nz = 1.f;
+      texel.chartIndex = 0;
+   }
+
+   vector<uint8_t> indices(width * height * 4, 0);
+   vector<uint8_t> visibility(width * height * 4, 255);
+   for (int c = 0; c < 4; c++)
+   {
+      indices[center * 4 + c] = static_cast<uint8_t>(c + 1);
+      visibility[center * 4 + c] = static_cast<uint8_t>(10 + c * 10);
+   }
+   BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 0, 2);
+   const size_t padding = (1 + 1 * width) * 4;
+   CHECK(indices[padding + 0] == 1);
+   CHECK(indices[padding + 1] == 2);
+   CHECK(indices[padding + 2] == 3);
+   CHECK(indices[padding + 3] == 4);
+   CHECK(visibility[padding + 0] == 10);
+   CHECK(visibility[padding + 1] == 20);
+   CHECK(visibility[padding + 2] == 30);
+   CHECK(visibility[padding + 3] == 40);
+}
+
+TEST_CASE("Bake direct light denoise only mixes matching light slots")
+{
+   constexpr uint32_t width = 3;
+   constexpr uint32_t height = 1;
+   BakeReceiverSurface surface;
+   surface.success = true;
+   surface.width = width;
+   surface.height = height;
+   surface.coverage.assign(width * height, 1);
+   surface.texels.resize(width * height);
+   for (uint32_t x = 0; x < width; x++)
+   {
+      surface.texels[x].x = static_cast<float>(x);
+      surface.texels[x].nz = 1.f;
+   }
+
+   vector<uint8_t> indices(width * height * 4, 0);
+   vector<uint8_t> visibility(width * height * 4, 255);
+   indices[0] = 1;
+   visibility[0] = 10;
+   indices[4] = 2; // same slot, different light: must not be averaged into the center value
+   visibility[4] = 250;
+   BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 1, 0);
+   CHECK(visibility[0] == 10);
+
+   indices[4] = 1;
+   visibility[4] = 250;
+   visibility[0] = 10;
+   BakeDirectLighting::PostprocessLightData(indices, visibility, surface, 1, 0);
+   CHECK(visibility[0] > 10);
+   CHECK(visibility[0] < 250);
 }
 
 TEST_CASE("Bake UV atlas and receiver rasterization")

@@ -60,7 +60,8 @@ namespace BakeEnvironmentAO
 {
 
 // Scalar transmittance along a ray segment through the occluder subset of a bake scene.
-float ShadowTransmittance(const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent = nullptr);
+float ShadowTransmittance(
+   const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent = nullptr, uint32_t skipPartIndex = 0xffffffffu);
 
 // Evaluate cosine-weighted visibility and the unoccluded directional weighted mean at one
 // receiver point. The stochastic mode is kept for validation references; production uses the
