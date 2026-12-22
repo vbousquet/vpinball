@@ -2,15 +2,18 @@
 
 // Light-aware filtering of the baked direct-light atlas. Slot indices cannot be interpolated:
 // the four slots of neighboring texels are independent, so bilinear reconstruction first matches
-// the evaluated light in each corner texel, then interpolates the matched visibilities. A light
-// absent from a corner keeps the same semantics as the point-sampled path: the unshadowed fallback.
+// the evaluated light in each corner texel, then interpolates the matched spectral visibilities.
+// A light absent from a corner keeps the same semantics as the point-sampled path: the unshadowed
+// fallback. Spectral visibility is stored in one RGBA texture with a 2x2 sub-texel footprint per
+// logical receiver texel. Only the slot matched by the evaluated light is fetched in each corner,
+// keeping the live shader state small instead of preloading all four spectral slots.
 
 #ifndef VPX_BAKE_DIRECT_SH
 #define VPX_BAKE_DIRECT_SH
 
-void bake_direct_fetch_corners(const vec2 uv, const vec2 atlasSize, out vec2 weight,
-   out vec4 ids00, out vec4 ids10, out vec4 ids01, out vec4 ids11,
-   out vec4 vis00, out vec4 vis10, out vec4 vis01, out vec4 vis11)
+void bake_direct_fetch_indices(const vec2 uv, const vec2 atlasSize, out vec2 weight,
+   out ivec2 c00, out ivec2 c10, out ivec2 c01, out ivec2 c11,
+   out vec4 ids00, out vec4 ids10, out vec4 ids01, out vec4 ids11)
 {
    const vec2 size = max(atlasSize, vec2_splat(1.0));
    const vec2 pixel = uv * size - vec2_splat(0.5);
@@ -18,46 +21,52 @@ void bake_direct_fetch_corners(const vec2 uv, const vec2 atlasSize, out vec2 wei
    weight = pixel - base;
    const ivec2 maxCoord = ivec2(size) - ivec2(1, 1);
    const ivec2 basei = ivec2(base);
-   const ivec2 c00 = clamp(basei, ivec2(0, 0), maxCoord);
-   const ivec2 c10 = clamp(basei + ivec2(1, 0), ivec2(0, 0), maxCoord);
-   const ivec2 c01 = clamp(basei + ivec2(0, 1), ivec2(0, 0), maxCoord);
-   const ivec2 c11 = clamp(basei + ivec2(1, 1), ivec2(0, 0), maxCoord);
+   c00 = clamp(basei, ivec2(0, 0), maxCoord);
+   c10 = clamp(basei + ivec2(1, 0), ivec2(0, 0), maxCoord);
+   c01 = clamp(basei + ivec2(0, 1), ivec2(0, 0), maxCoord);
+   c11 = clamp(basei + ivec2(1, 1), ivec2(0, 0), maxCoord);
    ids00 = texelFetch(tex_bake_light_indices, c00, 0) * 255.0;
    ids10 = texelFetch(tex_bake_light_indices, c10, 0) * 255.0;
    ids01 = texelFetch(tex_bake_light_indices, c01, 0) * 255.0;
    ids11 = texelFetch(tex_bake_light_indices, c11, 0) * 255.0;
-   vis00 = texelFetch(tex_bake_light_occlusion, c00, 0);
-   vis10 = texelFetch(tex_bake_light_occlusion, c10, 0);
-   vis01 = texelFetch(tex_bake_light_occlusion, c01, 0);
-   vis11 = texelFetch(tex_bake_light_occlusion, c11, 0);
 }
 
-float bake_direct_slot_visibility(const float packedLightId, const vec4 ids, const vec4 visibility)
+int bake_direct_slot_index(const float packedLightId, const vec4 ids)
 {
    if (abs(ids.x - packedLightId) < 0.5)
-      return visibility.x;
+      return 0;
    if (abs(ids.y - packedLightId) < 0.5)
-      return visibility.y;
+      return 1;
    if (abs(ids.z - packedLightId) < 0.5)
-      return visibility.z;
+      return 2;
    if (abs(ids.w - packedLightId) < 0.5)
-      return visibility.w;
-   return 1.0;
+      return 3;
+   return -1;
+}
+
+vec3 bake_direct_slot_visibility(const float packedLightId, const vec4 ids, const ivec2 corner)
+{
+   const int slot = bake_direct_slot_index(packedLightId, ids);
+   if (slot < 0)
+      return vec3_splat(1.0);
+   const int sx = slot == 1 || slot == 3 ? 1 : 0;
+   const int sy = slot >= 2 ? 1 : 0;
+   return texelFetch(tex_bake_light_occlusion, ivec2(corner.x * 2 + sx, corner.y * 2 + sy), 0).rgb;
 }
 
 float bake_direct_slot_presence(const float packedLightId, const vec4 ids)
 {
-   return abs(ids.x - packedLightId) < 0.5 || abs(ids.y - packedLightId) < 0.5 || abs(ids.z - packedLightId) < 0.5 || abs(ids.w - packedLightId) < 0.5 ? 1.0 : 0.0;
+   return bake_direct_slot_index(packedLightId, ids) >= 0 ? 1.0 : 0.0;
 }
 
-float bake_direct_filtered_visibility(const float packedLightId, const vec2 weight,
-   const vec4 ids00, const vec4 ids10, const vec4 ids01, const vec4 ids11,
-   const vec4 vis00, const vec4 vis10, const vec4 vis01, const vec4 vis11)
+vec3 bake_direct_filtered_visibility(const float packedLightId, const vec2 weight,
+   const ivec2 c00, const ivec2 c10, const ivec2 c01, const ivec2 c11,
+   const vec4 ids00, const vec4 ids10, const vec4 ids01, const vec4 ids11)
 {
-   const float v00 = bake_direct_slot_visibility(packedLightId, ids00, vis00);
-   const float v10 = bake_direct_slot_visibility(packedLightId, ids10, vis10);
-   const float v01 = bake_direct_slot_visibility(packedLightId, ids01, vis01);
-   const float v11 = bake_direct_slot_visibility(packedLightId, ids11, vis11);
+   const vec3 v00 = bake_direct_slot_visibility(packedLightId, ids00, c00);
+   const vec3 v10 = bake_direct_slot_visibility(packedLightId, ids10, c10);
+   const vec3 v01 = bake_direct_slot_visibility(packedLightId, ids01, c01);
+   const vec3 v11 = bake_direct_slot_visibility(packedLightId, ids11, c11);
    return mix(mix(v00, v10, weight.x), mix(v01, v11, weight.x), weight.y);
 }
 

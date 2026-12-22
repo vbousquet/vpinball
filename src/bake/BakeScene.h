@@ -18,12 +18,15 @@ struct BakeScene
    {
       float opacity = 1.f;
       bool opacityActive = false;
+      float transmission = 0.f; // thin-surface light transmission (PBR wrap lighting)
+      float baseR = 1.f, baseG = 1.f, baseB = 1.f; // linear-shading material tint
    };
 
    struct TextureData
    {
       std::shared_ptr<const BaseTexture> bitmap;
       float alphaTestValue = -1.f; // negative means disabled, matching Texture::m_alphaTestValue
+      bool linearColor = false; // canonicalized byte colors are linear when true, sRGB-encoded otherwise
    };
 
    struct PartSpan
@@ -33,6 +36,7 @@ struct BakeScene
       uint32_t stableKey = 0; // extraction-local logical part key, shared by split spans of one part
       int materialIndex = -1;
       int baseTextureIndex = -1;
+      int ormTextureIndex = -1;
       bool receiver = false;
       bool occluder = false;
       int submeshOrdinal = 0; // per-part-type submesh identifier, shared between extraction and render binding

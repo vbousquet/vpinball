@@ -33,6 +33,11 @@ struct BakeEnvironmentAOStats
    uint64_t payloadBytes = 0;
 };
 
+struct BakeSpectrum
+{
+   float r = 1.f, g = 1.f, b = 1.f;
+};
+
 struct BakeAOSample
 {
    float visibility = 0.f;
@@ -62,6 +67,11 @@ namespace BakeEnvironmentAO
 // Scalar transmittance along a ray segment through the occluder subset of a bake scene.
 float ShadowTransmittance(
    const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent = nullptr, uint32_t skipPartIndex = 0xffffffffu);
+
+// Spectral transmittance along the same ray segment. Opaque coverage still blocks the ray, while
+// transmissive PBR materials filter it by their base color and thin-surface transmission factor.
+BakeSpectrum ShadowSpectralTransmittance(
+   const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, uint32_t skipPartIndex = 0xffffffffu);
 
 // Evaluate cosine-weighted visibility and the unoccluded directional weighted mean at one
 // receiver point. The stochastic mode is kept for validation references; production uses the

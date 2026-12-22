@@ -6,19 +6,31 @@
 
 // Per-texel direct-light visibility bake. For each receiver texel, the four strongest static PBR
 // lights are selected from their runtime irradiance footprint, then their spherical emitter is
-// integrated through the same transmission walk as environment occlusion. The result is scalar:
-// translucent occluders attenuate but do not tint light in this first implementation.
+// integrated through the spectral transmission walk. Transparent plastics attenuate and tint all
+// three color channels independently; the runtime light color/state remains fully dynamic.
 namespace BakeDirectLighting
 {
 
 inline constexpr uint32_t kSlotCount = 4;
 inline constexpr uint32_t kEmitterSamples = 16;
 inline constexpr uint32_t kMaxBakedLights = 255; // RGBA8 indices store light index + 1, zero means empty
+inline constexpr uint32_t kChannelCount = 3;
+inline constexpr uint32_t kVisibilityBytesPerSlot = 4; // RGBA8: spectral RGB plus one spare byte
+
+// Packed visibility textures use a 2x2 sub-texel footprint per receiver texel, one RGBA8 sub-texel
+// per light slot. This keeps the texture dimension at most twice the logical atlas dimension while
+// storing the spectral transmittance of every slot in a format supported by all BGFX backends.
+inline size_t PackedVisibilityOffset(const uint32_t x, const uint32_t y, const uint32_t width, const uint32_t slot, const uint32_t channel)
+{
+   const size_t tx = static_cast<size_t>(x) * 2 + (slot & 1u);
+   const size_t ty = static_cast<size_t>(y) * 2 + (slot >> 1);
+   return (ty * static_cast<size_t>(width) * 2 + tx) * kVisibilityBytesPerSlot + channel;
+}
 
 struct TexelResult
 {
    uint8_t lightIds[kSlotCount] = { 0, 0, 0, 0 }; // BakeScene light index + 1
-   uint8_t visibility[kSlotCount] = { 255, 255, 255, 255 };
+   uint8_t visibility[kSlotCount * kChannelCount] = { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 }; // slot-major RGB
    uint32_t influencingLightCount = 0; // positive lights before slot truncation
    uint32_t rays = 0;
 };

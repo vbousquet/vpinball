@@ -179,13 +179,13 @@ vec4 pbr_light_texel(const int idx)
 #ifdef BAKE_UV
 // Baked visibility of one clustered light at this receiver fragment. The corner texels are matched
 // independently because their four slots are unrelated; only the matched visibilities are interpolated.
-float pbr_baked_light_visibility(const float packedLightId, const vec2 weight,
-   const vec4 ids00, const vec4 ids10, const vec4 ids01, const vec4 ids11,
-   const vec4 vis00, const vec4 vis10, const vec4 vis01, const vec4 vis11)
+vec3 pbr_baked_light_visibility(const float packedLightId, const vec2 weight,
+   const ivec2 c00, const ivec2 c10, const ivec2 c01, const ivec2 c11,
+   const vec4 ids00, const vec4 ids10, const vec4 ids01, const vec4 ids11)
 {
-   float result = 1.0;
+   vec3 result = vec3_splat(1.0);
    BRANCH if (packedLightId >= 0.5)
-      result = bake_direct_filtered_visibility(packedLightId, weight, ids00, ids10, ids01, ids11, vis00, vis10, vis01, vis11);
+      result = bake_direct_filtered_visibility(packedLightId, weight, c00, c10, c01, c11, ids00, ids10, ids01, ids11);
    return result;
 }
 #endif
@@ -193,8 +193,8 @@ float pbr_baked_light_visibility(const float packedLightId, const vec2 weight,
 // Returns the diffuse and transmitted direct light; specular reflection is accumulated apart in specOut, since a
 // see-through part reflects it whatever its coverage (like the indirect specular, it is not modulated by alpha)
 vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 wPos, const vec3 diffuse, const vec3 F0, const float roughness, const float alpha, const float transmission,
-   const vec2 bakeLightWeight, const vec4 bakeLightIds00, const vec4 bakeLightIds10, const vec4 bakeLightIds01, const vec4 bakeLightIds11,
-   const vec4 bakeLightVis00, const vec4 bakeLightVis10, const vec4 bakeLightVis01, const vec4 bakeLightVis11, out vec3 specOut)
+   const vec2 bakeLightWeight, const ivec2 bakeLightC00, const ivec2 bakeLightC10, const ivec2 bakeLightC01, const ivec2 bakeLightC11,
+   const vec4 bakeLightIds00, const vec4 bakeLightIds10, const vec4 bakeLightIds01, const vec4 bakeLightIds11, out vec3 specOut)
 {
    specOut = vec3_splat(0.0);
    const vec2 cellf = clamp((wPos.xy - pbrLightGrid.xy) * pbrLightGrid.z, vec2_splat(0.0),
@@ -242,9 +242,9 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       const float gv = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
       const float gl = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
       const float G = 0.5 / max(gv + gl, 1e-6);
-      float bakedVisibility = 1.0;
+      vec3 bakedVisibility = vec3_splat(1.0);
       #ifdef BAKE_UV
-         bakedVisibility = pbr_baked_light_visibility(lRad.a, bakeLightWeight, bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11, bakeLightVis00, bakeLightVis10, bakeLightVis01, bakeLightVis11);
+         bakedVisibility = pbr_baked_light_visibility(lRad.a, bakeLightWeight, bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11, bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);
       #endif
       const vec3 light = lCol * (x * x / dist2) * bakedVisibility;
       const vec3 spec = D * F * G * light * NdotL * step(0.0, NdotLraw);
@@ -368,23 +368,23 @@ void main() {
          const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
          const vec3 wV = normalize(cCameraPosWorld - v_tablePos);
          vec2 bakeLightWeight = vec2_splat(0.0);
+         ivec2 bakeLightC00 = ivec2(0, 0);
+         ivec2 bakeLightC10 = ivec2(0, 0);
+         ivec2 bakeLightC01 = ivec2(0, 0);
+         ivec2 bakeLightC11 = ivec2(0, 0);
          vec4 bakeLightIds00 = vec4(0.0, 0.0, 0.0, 0.0);
          vec4 bakeLightIds10 = vec4(0.0, 0.0, 0.0, 0.0);
          vec4 bakeLightIds01 = vec4(0.0, 0.0, 0.0, 0.0);
          vec4 bakeLightIds11 = vec4(0.0, 0.0, 0.0, 0.0);
-         vec4 bakeLightVis00 = vec4_splat(1.0);
-         vec4 bakeLightVis10 = vec4_splat(1.0);
-         vec4 bakeLightVis01 = vec4_splat(1.0);
-         vec4 bakeLightVis11 = vec4_splat(1.0);
          #ifdef BAKE_UV
             BRANCH if (u_bakeLightParams.y != 0.0)
-               bake_direct_fetch_corners(v_bakeUV, u_bakeLightParams.zw, bakeLightWeight,
-                  bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11,
-                  bakeLightVis00, bakeLightVis10, bakeLightVis01, bakeLightVis11);
+               bake_direct_fetch_indices(v_bakeUV, u_bakeLightParams.zw, bakeLightWeight,
+                  bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11,
+                  bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);
          #endif
          color += pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission,
-            bakeLightWeight, bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11,
-            bakeLightVis00, bakeLightVis10, bakeLightVis01, bakeLightVis11, directSpec);
+            bakeLightWeight, bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11,
+            bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11, directSpec);
       }
    }
 

@@ -32,14 +32,14 @@ void main()
    gl_FragColor = vec4(bakeData.rgb, 1.0);
 #elif defined(BAKE_DIRECT_LIGHT)
    vec2 weight;
+   ivec2 c00, c10, c01, c11;
    vec4 ids00, ids10, ids01, ids11;
-   vec4 vis00, vis10, vis01, vis11;
-   bake_direct_fetch_corners(v_texcoord0, u_bakeLightParams.zw, weight, ids00, ids10, ids01, ids11, vis00, vis10, vis01, vis11);
+   bake_direct_fetch_indices(v_texcoord0, u_bakeLightParams.zw, weight, c00, c10, c01, c11, ids00, ids10, ids01, ids11);
    const float packedLightId = u_bakeParams.z;
-   const float visibility = bake_direct_filtered_visibility(packedLightId, weight, ids00, ids10, ids01, ids11, vis00, vis10, vis01, vis11);
+   const vec3 visibility = bake_direct_filtered_visibility(packedLightId, weight, c00, c10, c01, c11, ids00, ids10, ids01, ids11);
    const float presence = bake_direct_filtered_presence(packedLightId, weight, ids00, ids10, ids01, ids11);
    const float influence = smoothstep(0.0, 1.0, presence);
-   gl_FragColor = vec4(mix(vec3(0.02, 0.04, 0.12), vec3_splat(visibility), influence), 1.0);
+   gl_FragColor = vec4(mix(vec3(0.02, 0.04, 0.12), visibility, influence), 1.0);
 #elif defined(BAKE_DIRECT_SLOTS)
    const vec4 ids = texNoLod(tex_bake_light_indices, v_texcoord0) * 255.0;
    float lightId = 0.0;

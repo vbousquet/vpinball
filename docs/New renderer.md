@@ -173,10 +173,10 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 
 - Per-texel selection of the strongest influencing PBR lights.
 - Penumbra-integrated visibility over the authored spherical emitter radius.
-- Neutral transmission through transparent and alpha-tested occluders, reusing the environment-bake transmission walk.
+- Spectral transmission through tinted transparent plastic and alpha-tested occluders, extending the environment-bake transmission walk.
 - Runtime modulation of the analytic diffuse, transmitted, and glossy direct-light terms before evaluation of each light.
 - Validation of the visibility kernel, slot truncation, penumbra integration, extraction, and slot-data postprocessing.
-- No spectral tinting, indirect transport, shadow maps, or bake caching in this step.
+- No indirect transport, shadow maps, or bake caching in this step.
 
 ### Implemented
 
@@ -185,32 +185,32 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
   - Each receiver texel ranks influencing lights by their runtime windowed inverse-square footprint, color luminance, intensity, and receiver-side cosine. Both receiver sides are considered so thin-surface transmission can consume back-side lights; opaque receivers still gate them analytically at shading time.
   - The four strongest lights are baked per texel. Lights outside that budget remain on the existing Forward+ path but are unshadowed; truncated texels are counted in the bake diagnostics.
   - Emitter visibility is integrated with a deterministic bit-reversed Fibonacci-sphere sequence (16 samples, with an adaptive early-out after 8 fully converged samples). Point lights cost a single ray.
-  - Shadow rays use the same multi-crossing transmission kernel as environment occlusion: opaque geometry blocks, while transparent materials and texture alpha attenuate neutrally. Back-side rays may cross the receiver itself without self-shadowing.
-  - Slot visibility is slot-aware denoised (channels are only mixed when neighboring texels assign them to the same light) and dilated as one coherent index/visibility record.
+  - Shadow rays use a spectral multi-crossing transmission kernel derived from the environment-occlusion walk. Texture/material alpha remains coverage rather than transmittance. At each crossing, uncovered texels transmit white, while covered texels transmit the material's shading-space base color multiplied by its bilinearly sampled base-color texture, thin-surface transmission factor, and ORM-alpha transmission mask. Crossings multiply spectrally, so stacked tinted plastics compose correctly. Back-side rays may cross the receiver itself without self-shadowing.
+  - Slot visibility is slot-aware denoised (RGB channels are only mixed when neighboring texels assign their slots to the same light) and dilated as one coherent index/visibility record.
 
 - **Runtime and shading**
-  - The bake publishes two RGBA8 atlas textures: per-texel light slot indices and matching per-slot visibility. Since neighboring texels can assign their four slots independently, shading performs light-aware bilinear reconstruction: it gathers the 2×2 corner texels, matches the evaluated light independently in each texel, and interpolates only the matched visibilities. A missing slot keeps the truncation fallback of unshadowed light.
-  - The Forward+ light record carries the bake light index + 1 in its previously unused alpha component. The PBR shader compares the clustered light against the four corner-texel slots and multiplies that light's radiance by the reconstructed visibility before diffuse, thin-surface transmission, and GGX specular evaluation.
+  - The bake publishes a logical RGBA8 atlas of per-texel light slot indices and a spectral visibility atlas whose RGBA texels carry RGB visibility in a 2×2 sub-texel footprint per logical receiver texel (one sub-texel per light slot). Since neighboring texels can assign their four slots independently, shading performs light-aware bilinear reconstruction: it gathers the 2×2 corner texels, matches the evaluated light independently in each texel, fetches that slot's spectral visibility, and interpolates only the matched visibilities. A missing slot keeps the truncation fallback of unshadowed light.
+  - The Forward+ light record carries the bake light index + 1 in its previously unused alpha component. The PBR shader compares the clustered light against the four corner-texel slots and multiplies that light's radiance by the reconstructed spectral visibility before diffuse, thin-surface transmission, and GGX specular evaluation.
   - Light color, intensity, fading, flashing, and incandescent tint remain fully dynamic because the bake stores only occlusion.
   - Runtime light positions are now transformed into playfield space in the Forward+ list, matching the bake extraction for parts authored in nested reference spaces.
   - A light whose runtime position no longer matches its baked position is detached from the baked visibility lookup rather than applying a stale shadow. This is a safety net only; animated-position lights remain outside the baked-light model.
   - The CPU direct-light kernel runs on the bake worker pool for both environment engines. When the GPU environment bake is active, environment and direct-light occlusion are therefore computed concurrently on GPU and CPU.
-  - Renderer inspection reports baked light count, covered texels, truncated texels, and direct-light ray count. It also exposes a per-light direct-light visibility overlay with a baked-light selector, a colorized slot-assignment overlay, and atlas previews. The visibility overlay uses the same light-aware filtered reconstruction as shading, with dark blue marking texels outside the selected light's baked influence.
+  - Renderer inspection reports baked light count, covered texels, truncated texels, and direct-light ray count. It also exposes a per-light direct-light visibility overlay with a baked-light selector, a colorized slot-assignment overlay, and atlas previews. The visibility overlay uses the same light-aware filtered spectral reconstruction as shading and displays its actual tint, with dark blue marking texels outside the selected light's baked influence.
 
 ### Deliberately excluded for this step
 
-- Spectral/colored transmission tinting; transparent occluders currently attenuate neutrally.
+- Spectral or transmissive indirect environment transport. Environment occlusion keeps the existing scalar coverage-based transmission walk; only direct-light visibility is spectral.
 - GPU compute execution of the direct-light visibility kernel. The kernel is shared CPU code in v1, so very dense tables can make the asynchronous bake substantially slower than the GPU environment-only bake.
 - A shadow-map or clustered fallback for lights truncated beyond four slots, runtime-position-animated lights, transparent receivers, indirect transport, and persistent bake caching.
 
 ### Verification
 
-- `tests/misc/test-bake-environment.cpp` covers open/blocked/translucent point-light visibility, finite-emitter penumbra integration, four-slot ranking and overflow, back-side receiver self-shadow avoidance, coherent slot-record postprocessing, and light-aware denoise matching.
+- `tests/misc/test-bake-environment.cpp` covers open/blocked/translucent point-light visibility, finite-emitter penumbra integration, four-slot ranking and overflow, back-side receiver self-shadow avoidance, spectral transmission through tinted plastic, alpha holes, ORM transmission masks, stacked-filter multiplication, direction symmetry, coherent slot-record postprocessing, and light-aware denoise matching.
 - `tests/parts/test-light.cpp` covers PBR light extraction positions, color, intensity, falloff, and emitter radius.
-- Focused direct-light doctest run: **3/3 test cases passed** (29 assertions).
+- Focused direct-light doctest run: **3/3 test cases passed** (75 assertions).
 - `bash .devin/scripts/dev.sh build`: Debug_BGFX x64 application, plugins, and test binary build successfully, including all PBR bake shader variants.
-- Non-interactive doctest run: **332/332 test cases passed**, 18 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
-- Bake render doctest run: **3/3 test cases passed** (30 assertions). The end-to-end runs reach bake completion, extract the table's PBR lights, verify that runtime lights still match their baked positions and owner keys, and validate the direct-light inspection overlay signature (blueRatio 0.383247, brightGrayRatio 0.01803). The captured render shows smooth localized direct-light shadows under the lane guides. CPU/GPU render comparison: mean absolute difference 0.741161, large-difference ratio 8.03755e-06.
+- Non-interactive doctest run: **333/333 test cases passed**, 19 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
+- Bake render doctest run: **4/4 test cases passed** (38 assertions). The end-to-end runs reach bake completion, extract the table's PBR lights, verify that runtime lights still match their baked positions and owner keys, validate the direct-light inspection overlay signature (blueRatio 0.383219, brightGrayRatio 0.0179876), and validate chromatic spectral visibility through raised table plastics (green-dominant chromatic ratio 0.00308111 against a 0.001 threshold). The captured render shows smooth localized direct-light shadows under the lane guides. CPU/GPU render comparison: mean absolute difference 0.739483, large-difference ratio 6.59079e-06.
 - `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
 
 ## Progress log
@@ -221,3 +221,4 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - 2026-12-22: step 3 completed: asynchronous static environment occlusion/bent-normal baking, CPU/GPU bake engines, second-UV receiver sampling, basic/PBR shading integration, live inspection UI, focused regression coverage, and build/test validation including the GPU compute comparison tests.
 - 2026-12-22: step 4 completed: baked scalar visibility for the four strongest static PBR lights per receiver texel, spherical-emitter penumbra integration, neutral translucent occlusion, slot-aware postprocessing, Forward+ runtime modulation with dynamic light state, bake diagnostics, regression coverage, and end-to-end render validation.
 - 2026-12-22: step 4 refined: direct-light occlusion reconstruction changed from point sampling to light-aware bilinear filtering, and renderer inspection gained per-light visibility/slot-assignment overlays, light selection, atlas previews, and an end-to-end overlay render smoke test.
+- 2026-12-22: step 4 extended to spectral transmission: tinted transparent plastics now filter baked direct-light visibility by material/texture color and thin-surface transmission masked by ORM alpha; the published visibility atlas, filtered reconstruction, inspection overlay, regression tests, and spectral end-to-end render smoke coverage were updated accordingly.

@@ -79,7 +79,7 @@ void FibonacciSphere(const uint32_t index, const uint32_t count, float &x, float
    z = zz;
 }
 
-float SampleLightVisibility(
+BakeSpectrum SampleLightVisibility(
    const BakeScene &scene, const BakeBvh &bvh, const BakeScene::LightEntry &light, const BakeReceiverTexel &texel, const uint64_t seed, const float surfaceBias, uint32_t *rayCount)
 {
    if (rayCount)
@@ -87,7 +87,7 @@ float SampleLightVisibility(
    const uint32_t sampleCount = light.emitterRadius > 1e-5f ? BakeDirectLighting::kEmitterSamples : 1;
    const uint32_t shift = 32 - Log2Exact(BakeDirectLighting::kEmitterSamples);
    const Rotation rotation = RotationFromSeed(seed ^ 0xB5297A4D3F84D5B5ull);
-   double visibility = 0.0;
+   double visibilityR = 0.0, visibilityG = 0.0, visibilityB = 0.0;
    uint32_t rays = 0;
 
    for (uint32_t sample = 0; sample < sampleCount; sample++)
@@ -123,19 +123,30 @@ float SampleLightVisibility(
       const float oy = backSide ? texel.y + wy * surfaceBias : texel.y + texel.ny * surfaceBias;
       const float oz = backSide ? texel.z + wz * surfaceBias : texel.z + texel.nz * surfaceBias;
       // Stop just short of the emitter: the light source itself is not an occluder.
-      const float transmission
-         = BakeEnvironmentAO::ShadowTransmittance(scene, bvh, Vertex3Ds(ox, oy, oz), Vertex3Ds(wx, wy, wz), max(dist - 1.f, 0.f), nullptr, backSide ? texel.partIndex : 0xffffffffu);
-      visibility += transmission;
+      const BakeSpectrum transmission
+         = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(ox, oy, oz), Vertex3Ds(wx, wy, wz), max(dist - 1.f, 0.f), backSide ? texel.partIndex : 0xffffffffu);
+      visibilityR += transmission.r;
+      visibilityG += transmission.g;
+      visibilityB += transmission.b;
       rays++;
       // The bit-reversed Fibonacci sequence covers the emitter at every power-of-two prefix.
       // Fully open or fully occluded texels usually converge before the complete integration.
-      if (sampleCount == BakeDirectLighting::kEmitterSamples && sample == 7 && (visibility == 0.0 || visibility == 8.0))
+      if (sampleCount == BakeDirectLighting::kEmitterSamples && sample == 7
+         && ((visibilityR == 0.0 && visibilityG == 0.0 && visibilityB == 0.0) || (visibilityR == 8.0 && visibilityG == 8.0 && visibilityB == 8.0)))
          break;
    }
 
    if (rayCount)
       *rayCount = rays;
-   return rays != 0 ? clamp(static_cast<float>(visibility / static_cast<double>(rays)), 0.f, 1.f) : 1.f;
+   BakeSpectrum result;
+   if (rays != 0)
+   {
+      const double invRays = 1.0 / static_cast<double>(rays);
+      result.r = clamp(static_cast<float>(visibilityR * invRays), 0.f, 1.f);
+      result.g = clamp(static_cast<float>(visibilityG * invRays), 0.f, 1.f);
+      result.b = clamp(static_cast<float>(visibilityB * invRays), 0.f, 1.f);
+   }
+   return result;
 }
 
 void InsertLightCandidate(const int lightIndex, const float weight, int *indices, float *weights)
@@ -180,7 +191,10 @@ void DilateLightData(vector<uint8_t> &lightIndices, vector<uint8_t> &visibility,
                if (srcValid[np] == 0)
                   continue;
                memcpy(&lightIndices[pixel * 4], &srcIndices[np * 4], 4);
-               memcpy(&visibility[pixel * 4], &srcVisibility[np * 4], 4);
+               for (uint32_t slot = 0; slot < BakeDirectLighting::kSlotCount; slot++)
+                  for (uint32_t channel = 0; channel < BakeDirectLighting::kChannelCount; channel++)
+                     visibility[BakeDirectLighting::PackedVisibilityOffset(x, y, width, slot, channel)]
+                        = srcVisibility[BakeDirectLighting::PackedVisibilityOffset(static_cast<uint32_t>(nx), static_cast<uint32_t>(ny), width, slot, channel)];
                nextValid[pixel] = 1;
                break;
             }
@@ -230,9 +244,12 @@ BakeDirectLighting::TexelResult BakeDirectLighting::BakeTexel(const BakeScene &s
       if (lightIndex < 0)
          continue;
       uint32_t rays = 0;
-      const float visibility = SampleLightVisibility(scene, bvh, scene.lights[lightIndex], texel, seed ^ (static_cast<uint64_t>(lightIndex + 1) * 0x9E3779B97F4A7C15ull), surfaceBias, &rays);
+      const BakeSpectrum visibility
+         = SampleLightVisibility(scene, bvh, scene.lights[lightIndex], texel, seed ^ (static_cast<uint64_t>(lightIndex + 1) * 0x9E3779B97F4A7C15ull), surfaceBias, &rays);
       result.lightIds[slot] = static_cast<uint8_t>(lightIndex + 1);
-      result.visibility[slot] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility, 0.f, 1.f) * 255.f)), 0, 255));
+      result.visibility[slot * kChannelCount + 0] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.r, 0.f, 1.f) * 255.f)), 0, 255));
+      result.visibility[slot * kChannelCount + 1] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.g, 0.f, 1.f) * 255.f)), 0, 255));
+      result.visibility[slot * kChannelCount + 2] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.b, 0.f, 1.f) * 255.f)), 0, 255));
       result.rays += rays;
    }
    return result;
@@ -242,7 +259,8 @@ void BakeDirectLighting::PostprocessLightData(
    vector<uint8_t> &lightIndices, vector<uint8_t> &visibility, const BakeReceiverSurface &surface, const int denoiseRadius, const uint32_t dilationTexels)
 {
    const size_t pixelCount = static_cast<size_t>(surface.width) * surface.height;
-   if (!surface.success || lightIndices.size() != pixelCount * 4 || visibility.size() != pixelCount * 4 || surface.coverage.size() != pixelCount || surface.texels.size() != pixelCount)
+   if (!surface.success || lightIndices.size() != pixelCount * 4 || visibility.size() != pixelCount * kSlotCount * kVisibilityBytesPerSlot || surface.coverage.size() != pixelCount
+      || surface.texels.size() != pixelCount)
       return;
 
    if (denoiseRadius > 0)
@@ -255,7 +273,7 @@ void BakeDirectLighting::PostprocessLightData(
             if (surface.coverage[pixel] == 0)
                continue;
             const BakeReceiverTexel &center = surface.texels[pixel];
-            double weightedVisibility[kSlotCount] = {};
+            double weightedVisibility[kSlotCount][kChannelCount] = {};
             double weightSum[kSlotCount] = {};
             for (int dy = -denoiseRadius; dy <= denoiseRadius; dy++)
                for (int dx = -denoiseRadius; dx <= denoiseRadius; dx++)
@@ -285,13 +303,17 @@ void BakeDirectLighting::PostprocessLightData(
                   {
                      if (lightIndices[pixel * 4 + slot] != lightIndices[np * 4 + slot])
                         continue;
-                     weightedVisibility[slot] += weight * static_cast<double>(visibility[np * 4 + slot]);
+                     for (uint32_t channel = 0; channel < kChannelCount; channel++)
+                        weightedVisibility[slot][channel]
+                           += weight * static_cast<double>(visibility[PackedVisibilityOffset(static_cast<uint32_t>(nx), static_cast<uint32_t>(ny), surface.width, slot, channel)]);
                      weightSum[slot] += weight;
                   }
                }
             for (uint32_t slot = 0; slot < kSlotCount; slot++)
                if (weightSum[slot] > 1e-8 && lightIndices[pixel * 4 + slot] != 0)
-                  filtered[pixel * 4 + slot] = static_cast<uint8_t>(clamp(static_cast<int>(lround(weightedVisibility[slot] / weightSum[slot])), 0, 255));
+                  for (uint32_t channel = 0; channel < kChannelCount; channel++)
+                     filtered[PackedVisibilityOffset(x, y, surface.width, slot, channel)]
+                        = static_cast<uint8_t>(clamp(static_cast<int>(lround(weightedVisibility[slot][channel] / weightSum[slot])), 0, 255));
          }
       visibility = std::move(filtered);
    }

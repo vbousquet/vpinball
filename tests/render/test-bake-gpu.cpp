@@ -22,7 +22,8 @@
 namespace
 {
 
-void CaptureBakedRender(const string &tablePath, const string &screenshotPath, const int bakeEngine, const unsigned int maxWaitFrames, const InfoMode infoMode = IF_FPS)
+void CaptureBakedRender(
+   const string &tablePath, const string &screenshotPath, const int bakeEngine, const unsigned int maxWaitFrames, const InfoMode infoMode = IF_FPS, const bool raisePbrLights = false)
 {
    struct CaptureState
    {
@@ -107,6 +108,10 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
    TestFileFeedback feedback;
    const HRESULT hr = table->LoadGameFromFilename(GetAssetPath() / tablePath, feedback);
    CHECK(SUCCEEDED(hr));
+   if (raisePbrLights)
+      for (IEditable *part : table->GetParts())
+         if (part->GetItemType() == eItemLight && static_cast<Light *>(part)->m_d.m_type == LightType::PBR)
+            static_cast<Light *>(part)->m_d.m_height = 75.f; // above the table's horizontal plastic sheets
    // Baked AO is encoded as (DisableAO=true, DynamicAO=true), see AOMode.h
    table->GetSettings().SetPlayer_DisableAO(true, false);
    table->GetSettings().SetPlayer_DynamicAO(true, false);
@@ -169,6 +174,37 @@ bool CheckDirectLightOverlayBitmap(const string &filePath)
    return blueRatio > 0.05 && brightGrayRatio > 0.002;
 }
 
+// Spectral visibility uses the same overlay encoding as the scalar mode, except transmitted plastic
+// light is chromatic. Require green-dominant pixels so the dark-blue outside-influence marker cannot
+// satisfy the chromaticity test by itself.
+bool CheckSpectralDirectLightOverlayBitmap(const string &filePath)
+{
+   auto bmp = FileExists(GetAssetPath() / filePath) ? BaseTexture::CreateFromFile(GetAssetPath() / filePath) : nullptr;
+   if (!bmp || bmp->width() == 0 || bmp->height() == 0 || bmp->pitch() < bmp->width() * 3)
+   {
+      MESSAGE("Spectral overlay bitmap missing or unsupported");
+      return false;
+   }
+   const uint8_t *const data = reinterpret_cast<const uint8_t *>(bmp->datac());
+   const unsigned int stride = bmp->pitch() / bmp->width();
+   size_t chromaticCount = 0;
+   for (unsigned int y = 0; y < bmp->height(); ++y)
+   {
+      const uint8_t *const row = data + static_cast<size_t>(y) * bmp->pitch();
+      for (unsigned int x = 0; x < bmp->width(); ++x)
+      {
+         const int r = row[static_cast<size_t>(x) * stride + 0];
+         const int g = row[static_cast<size_t>(x) * stride + 1];
+         const int b = row[static_cast<size_t>(x) * stride + 2];
+         if (g > 40 && g > r + 25 && g > b + 8)
+            chromaticCount++;
+      }
+   }
+   const double chromaticRatio = static_cast<double>(chromaticCount) / (static_cast<double>(bmp->width()) * bmp->height());
+   MESSAGE("Spectral overlay comparison: chromaticRatio=", chromaticRatio);
+   return chromaticRatio > 0.001;
+}
+
 // Looser variant of CheckMatchingBitmaps for cross-engine comparison: per-texel sampling noise
 // makes small differences expected; what matters is the absence of spatially coherent error.
 bool CheckSimilarBitmaps(const string &filePath1, const string &filePath2)
@@ -217,6 +253,16 @@ TEST_CASE("Baked direct-light inspection overlay smoke [render]")
    ResetVPX();
    CaptureBakedRender("test000-default-table.vpx"s, "testbake-direct-light.webp"s, 2, 7200, IF_BAKE_DIRECT_LIGHT);
    CHECK(CheckDirectLightOverlayBitmap("testbake-direct-light.webp"s));
+   ResetVPX();
+}
+
+TEST_CASE("Baked spectral direct-light overlay smoke [render]")
+{
+   // Move the table's PBR bulbs above their horizontal cyan plastics. Downward rays then cross the
+   // transmissive sheets, so the direct-light overlay must contain chromatic spectral visibility.
+   ResetVPX();
+   CaptureBakedRender("test000-default-table.vpx"s, "testbake-direct-spectral.webp"s, 2, 7200, IF_BAKE_DIRECT_LIGHT, true);
+   CHECK(CheckSpectralDirectLightOverlayBitmap("testbake-direct-spectral.webp"s));
    ResetVPX();
 }
 
