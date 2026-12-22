@@ -1145,12 +1145,16 @@ void RenderView::RenderDynamics()
       bakeOverlay = BakeRuntime::OverlayMode::AO;
    else if (infoMode == IF_BAKE_BENT_NORMAL)
       bakeOverlay = BakeRuntime::OverlayMode::BentNormal;
+   else if (infoMode == IF_BAKE_DIRECT_LIGHT)
+      bakeOverlay = BakeRuntime::OverlayMode::DirectLightVisibility;
+   else if (infoMode == IF_BAKE_DIRECT_SLOTS)
+      bakeOverlay = BakeRuntime::OverlayMode::DirectLightSlots;
    BakeRuntime* const bakeRuntime = r->GetBakeRuntime();
    if (!isBackdropEdit && m_shadeMode == ShadeMode::Default && bakeOverlay != BakeRuntime::OverlayMode::None && bakeRuntime != nullptr)
    {
       SetSpaceReference(PartGroupData::SpaceReference::Playfield, false);
       UpdateBasicShaderMatrix();
-      bakeRuntime->Render(rd, bakeOverlay);
+      bakeRuntime->Render(rd, bakeOverlay, g_pplayer->m_infoBakeLightIndex);
    }
 }
 

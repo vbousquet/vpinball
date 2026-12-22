@@ -22,7 +22,7 @@
 namespace
 {
 
-void CaptureBakedRender(const string &tablePath, const string &screenshotPath, const int bakeEngine, const unsigned int maxWaitFrames)
+void CaptureBakedRender(const string &tablePath, const string &screenshotPath, const int bakeEngine, const unsigned int maxWaitFrames, const InfoMode infoMode = IF_FPS)
 {
    struct CaptureState
    {
@@ -32,6 +32,8 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
       unsigned int bakeSettleFrame = 0;
       int finalBakeState = -1;
       int finalBakedLightCount = -1;
+      int finalInspectionLightNames = 0;
+      bool finalAssignmentPreviewReady = false;
       int finalMatchedBakeLights = 0;
       int lastLoggedState = -1;
       int engine = 0;
@@ -67,6 +69,8 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
          state->bakeSettleFrame = g_pplayer->m_overall_frames;
          state->finalBakeState = static_cast<int>(status.state);
          state->finalBakedLightCount = static_cast<int>(status.bakedLightCount);
+         state->finalInspectionLightNames = static_cast<int>(status.bakedLightNames->size());
+         state->finalAssignmentPreviewReady = bakeRuntime->GetLightAssignmentSampler() != nullptr;
          for (IEditable *part : g_pplayer->m_ptable->GetParts())
          {
             if (part->GetItemType() != eItemLight)
@@ -110,6 +114,8 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
    g_settingsService.GetAppSettings().SetPlayer_GfxBackend("Direct3D11"s, false);
    LoadProgress loadProgress;
    auto player = std::make_unique<Player>(table, Player::PlayMode::Play, loadProgress);
+   player->m_infoMode = infoMode;
+   player->m_infoBakeLightIndex = 0;
    const unsigned int onPrepareFrameMsgId = player->m_pluginManager.GetMsgAPI().GetMsgID(VPXPI_NAMESPACE, VPXPI_EVT_ON_PREPARE_FRAME);
    player->m_pluginManager.GetMsgAPI().SubscribeMsg(player->m_pluginAPI.GetVPXEndPointId(), onPrepareFrameMsgId, onPrepareFrame, &state);
    player->GameLoop();
@@ -118,9 +124,49 @@ void CaptureBakedRender(const string &tablePath, const string &screenshotPath, c
    player = nullptr;
    table->Release();
    g_settingsService.GetAppSettings().SetPlayer_BakeAOEngine(0, false);
+   CHECK(FileExists(GetAssetPath() / screenshotPath));
    CHECK(state.finalBakeState == static_cast<int>(BakeRuntime::State::Complete));
    CHECK(state.finalBakedLightCount > 0);
+   CHECK(state.finalInspectionLightNames == state.finalBakedLightCount);
+   CHECK(state.finalAssignmentPreviewReady);
    CHECK(state.finalMatchedBakeLights > 0);
+}
+
+// The direct-light overlay blends grayscale visibility against a dark-blue outside-influence
+// marker. Count these signatures instead of comparing a fragile reference image.
+bool CheckDirectLightOverlayBitmap(const string &filePath)
+{
+   auto bmp = FileExists(GetAssetPath() / filePath) ? BaseTexture::CreateFromFile(GetAssetPath() / filePath) : nullptr;
+   if (!bmp || bmp->width() == 0 || bmp->height() == 0 || bmp->pitch() < bmp->width() * 3)
+   {
+      MESSAGE("Overlay bitmap missing or unsupported");
+      return false;
+   }
+   const uint8_t *const data = reinterpret_cast<const uint8_t *>(bmp->datac());
+   const unsigned int stride = bmp->pitch() / bmp->width();
+   size_t blueCount = 0;
+   size_t brightGrayCount = 0;
+   for (unsigned int y = 0; y < bmp->height(); ++y)
+   {
+      const uint8_t *const row = data + static_cast<size_t>(y) * bmp->pitch();
+      for (unsigned int x = 0; x < bmp->width(); ++x)
+      {
+         const int r = row[static_cast<size_t>(x) * stride + 0];
+         const int g = row[static_cast<size_t>(x) * stride + 1];
+         const int b = row[static_cast<size_t>(x) * stride + 2];
+         if (b > r + 12 && b > g + 8)
+            blueCount++;
+         const int minChannel = min(min(r, g), b);
+         const int maxChannel = max(max(r, g), b);
+         if (maxChannel - minChannel < 15 && r > 140)
+            brightGrayCount++;
+      }
+   }
+   const double pixelCount = static_cast<double>(bmp->width()) * bmp->height();
+   const double blueRatio = static_cast<double>(blueCount) / pixelCount;
+   const double brightGrayRatio = static_cast<double>(brightGrayCount) / pixelCount;
+   MESSAGE("Overlay comparison: blueRatio=", blueRatio, " brightGrayRatio=", brightGrayRatio);
+   return blueRatio > 0.05 && brightGrayRatio > 0.002;
 }
 
 // Looser variant of CheckMatchingBitmaps for cross-engine comparison: per-texel sampling noise
@@ -160,6 +206,17 @@ TEST_CASE("Baked AO GPU engine smoke [render]")
    // the bake must reach the Complete state and produce a render.
    ResetVPX();
    CaptureBakedRender("test000-default-table.vpx"s, "testbake-gpu.webp"s, 2, 7200);
+   ResetVPX();
+}
+
+
+TEST_CASE("Baked direct-light inspection overlay smoke [render]")
+{
+   // Exercise the inspection overlay technique end to end: the bake must complete and the
+   // per-light visibility overlay must render without falling back to the normal material path.
+   ResetVPX();
+   CaptureBakedRender("test000-default-table.vpx"s, "testbake-direct-light.webp"s, 2, 7200, IF_BAKE_DIRECT_LIGHT);
+   CHECK(CheckDirectLightOverlayBitmap("testbake-direct-light.webp"s));
    ResetVPX();
 }
 
