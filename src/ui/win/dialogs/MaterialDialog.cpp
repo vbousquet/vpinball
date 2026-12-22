@@ -671,8 +671,12 @@ void MaterialDialog::SetEditedMaterial(const Material& mat)
 
    // Base
    m_colorButton1.EnableWindow(count == 1);
-   // Wrap lighting is only used by the legacy (non PBR) shading path
-   GetDlgItem(IDC_DIFFUSE_EDIT).EnableWindow(count == 1 && !isPBR);
+   // Wrap lighting is legacy diffuse wrapping; on PBR materials it is the thin surface transmission factor
+   GetDlgItem(IDC_DIFFUSE_EDIT).EnableWindow(count == 1);
+   GetDlgItem(IDC_STATIC_WRAP).SetWindowText(isPBR ? "Transm.\n(0..1)" : "Wrap\n(0..1)");
+   GetDlgItem(IDC_STATIC_WRAP_TEXT)
+      .SetWindowText(isPBR ? "Steers the basic Color of an Object. Transmission is the amount of light passing through thin parts lit from behind"
+                           : "Steers the basic Color of an Object. Wrap allows for light even if object is only lit from behind (0=natural)");
    m_colorButton1.SetColor(mat.m_cBase);
    setItemText(IDC_DIFFUSE_EDIT, mat.m_fWrapLighting);
 

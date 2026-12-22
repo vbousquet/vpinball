@@ -168,7 +168,7 @@ public:
 
    // shading properties
    MaterialType m_type;
-   float m_fWrapLighting;
+   float m_fWrapLighting; // legacy diffuse wrap lighting; thin surface transmission for PBR materials
    float m_fRoughness;
    float m_fGlossyImageLerp;
    float m_fThickness;

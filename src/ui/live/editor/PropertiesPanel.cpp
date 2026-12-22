@@ -1704,8 +1704,13 @@ void PropertiesPanel::MaterialProperties(PropertyPane &props, Material *material
          material, "Color", //
          [](const Material *material) { return convertColor(material->m_cBase); }, //
          [](Material *material, const vec3 &v) { material->m_cBase = convertColorRGB(v); });
-      // Wrap lighting is only used by the legacy (non PBR) shading path
-      if (editedMaterial->m_type != Material::PBR)
+      if (editedMaterial->m_type == Material::PBR)
+         props.InputFloat<Material>(
+            material, "Transmission"s, //
+            [](const Material *material) { return material->m_fWrapLighting; }, //
+            [](Material *material, float v) { material->m_fWrapLighting = v; }, PropertyPane::Unit::None, 2,
+            "Amount of light transmitted through thin surfaces lit from behind, filtered by the surface color and ORM alpha mask");
+      else
          props.InputFloat<Material>(
             material, "Wrap Lighting"s, //
             [](const Material *material) { return material->m_fWrapLighting; }, //
