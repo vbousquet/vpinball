@@ -2,6 +2,7 @@
 
 #include "core/stdafx.h"
 #include "../vpx-test.h"
+#include "core/VPApp.h"
 #include "doctest.h"
 #include "parts/PBRConversion.h"
 #include "parts/Material.h"
@@ -72,6 +73,61 @@ TEST_CASE("PBR conversion: part capability")
    CHECK_FALSE(PBRIsCapablePart(ItemTypeEnum::eItemLightSeq));
    CHECK_FALSE(PBRIsCapablePart(ItemTypeEnum::eItemTextbox));
    CHECK_FALSE(PBRIsCapablePart(ItemTypeEnum::eItemBall));
+}
+
+static void CheckThinSurfaceTransmissionMaterials(const PinTable *table, const char *file)
+{
+   bool foundPlastic = false;
+   for (const Material *mat : table->m_materials)
+   {
+      CAPTURE(file);
+      CAPTURE(mat->m_name);
+      if (mat->m_name.rfind("Plastic", 0) == 0)
+      {
+         foundPlastic = true;
+         CHECK(mat->m_type == Material::MaterialType::PBR);
+         CHECK(mat->m_fMetallic == doctest::Approx(0.f));
+         CHECK(mat->m_fWrapLighting >= 0.25f);
+      }
+      if (mat->m_name == "Opacity80"s)
+      {
+         CHECK(mat->m_type == Material::MaterialType::PBR);
+         CHECK(mat->m_fMetallic == doctest::Approx(0.f));
+         CHECK(mat->m_fWrapLighting >= 0.35f);
+      }
+   }
+   CHECK(foundPlastic);
+}
+
+TEST_CASE("PBR conversion: bundled plastics use thin-surface transmission")
+{
+   for (const char *file : { "blankTable.vpz", "strippedTable.vpz", "exampleTable.vpz", "lightSeqTable.vpz" })
+   {
+      CComObject<PinTable> *table;
+      CComObject<PinTable>::CreateInstance(&table);
+      table->AddRef();
+      TestFileFeedback feedback;
+      const std::filesystem::path filePath = g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, file);
+      INFO("Loading bundled table '", file, "'");
+      REQUIRE(SUCCEEDED(table->LoadGameFromFilename(filePath, feedback)));
+      CheckThinSurfaceTransmissionMaterials(table, file);
+      table->Release();
+   }
+}
+
+TEST_CASE("PBR conversion: test asset plastics use thin-surface transmission")
+{
+   for (const char *file : { "test000-default-table.vpx" })
+   {
+      CComObject<PinTable> *table;
+      CComObject<PinTable>::CreateInstance(&table);
+      table->AddRef();
+      TestFileFeedback feedback;
+      INFO("Loading test table '", file, "'");
+      REQUIRE(SUCCEEDED(table->LoadGameFromFilename(GetAssetPath() / file, feedback)));
+      CheckThinSurfaceTransmissionMaterials(table, file);
+      table->Release();
+   }
 }
 
 TEST_CASE("PBR conversion: stock test table is converted")

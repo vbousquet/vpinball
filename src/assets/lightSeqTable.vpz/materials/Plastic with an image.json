@@ -1,7 +1,7 @@
 {
   "$type": "material",
   "type": 2,
-  "wrap_lighting": 0.0,
+  "wrap_lighting": 0.25,
   "roughness": 0.2722517114759915,
   "glossy_image_lerp": 0.4313725233078003,
   "thickness": 0.0470588244497776,

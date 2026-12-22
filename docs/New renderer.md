@@ -1,6 +1,6 @@
 # New renderer
 
-**Status:** step 1 implemented on the `new-renderer` branch.
+**Status:** step 2 implemented on the `new-renderer` branch.
 **Started:** 2026-12-22.
 
 ## Purpose
@@ -69,7 +69,54 @@ The following depth-prepass prototype pieces were not ported:
 - Serialization coverage includes `.vpx` and `.vpz` round-trips for the new material, light, and per-part texture fields.
 - `tests/parts/test-pbr-conversion.cpp` verifies the conversion heuristics and that the converted stock test table has no remaining convertible visual legacy materials or Halo lights.
 
-### Progress log
+## Step 2 — Thin-surface translucency
+
+### Scope
+
+Port the direct-light portion of the depth-prepass translucency prototype:
+
+- Thin-surface transmission for PBR materials lit from behind.
+- No new serialized material field: the existing legacy wrap-lighting value is reinterpreted as the PBR transmission factor.
+- ORM texture alpha as the per-texel transmission mask.
+- Plastic material curation in the stock, test, and documentation tables.
+- No colored translucent shadows in this step, since they require the shadow-map infrastructure that remains out of scope.
+
+### Implemented
+
+- **Renderer**
+  - `pbrMapFlags.z` carries the saturated material transmission factor; the shader multiplies it by the ORM alpha mask (defaulting to 1 when no ORM map is bound).
+  - Direct lighting accepts lights behind transmissive or see-through surfaces. Opaque non-transmissive surfaces remain gated by their geometric normal, avoiding normal-map light leaking at the terminator.
+  - Backlit surfaces receive an ink-aware wrapped transmission lobe: light ink scatters wider than dark ink, and the transmitted light is filtered by the surface color.
+  - Transmissive plastics also receive a roughness-dependent view transmission cone. The cone is evaluated against the outgoing view vector, so it peaks when looking through the sheet toward the light and widens as roughness increases.
+  - Backlit transmission does not generate a specular lobe.
+  - Transparent PBR parts add direct specular at full strength instead of multiplying it by alpha coverage, matching the existing environment-specular behavior.
+
+- **Authoring**
+  - The live editor presents the PBR wrap-lighting field as **Transmission** and documents the ORM alpha mask behavior.
+  - The Win32 material dialog keeps the field editable for PBR materials and labels it as transmission, while legacy materials keep the wrap-lighting label and explanation.
+  - No file-format version or serialization change was needed: the existing `WLIG`/`wrap_lighting` field round-trips unchanged.
+
+- **Updated assets**
+  - Stock folder packs: `blankTable.vpz`, `strippedTable.vpz`, `exampleTable.vpz`, and `lightSeqTable.vpz`.
+  - Test assets: `test000-default-table.vpx` and `display-calibration.vpz`.
+  - Documentation table: `docs/Nudge Test and Calibration.vpx` (`docs/Screen Size Calibration.vpx` was inspected and has no plastic materials to update).
+  - Printed plastics use a transmission factor of 0.25; the clear `Opacity80` plastic uses 0.35. Existing authored plastic transmission values of 0.25/0.35 were preserved. Plastic materials that conversion had incorrectly made metallic (`Plastic Cobalt Blue`, `Opacity80`) are now dielectric so diffuse transmission is not suppressed.
+
+### Deliberately excluded for this step
+
+- Colored translucent shadows and the transmittance caster pass, including bumper-cap and hit-target casting; these depend on the shadow-map implementation.
+- Refraction-probe transmission, Beer-Lambert thickness absorption, authored diffusion blur, and clear-coat layering.
+- Shadowing, SSR, depth prepass, and probe specular resolve remain excluded as in step 1.
+
+### Verification
+
+- Focused PBR conversion/translucency doctest run: **6/6 test cases passed**.
+- `bash .devin/scripts/dev.sh build`: Debug_BGFX x64 application, plugins, and test binary build successfully.
+- Non-interactive doctest run: **319/319 test cases passed**, 15 skipped. The report contains 12 intentional physics-defect assertion failures that the suite marks as expected failures; final status is `SUCCESS`.
+- `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
+
+## Progress log
 
 - 2026-12-22: renderer specification documents archived; `new-renderer` worktree created from `master`; implementation started.
 - 2026-12-22: step 1 completed: data model, authoring UI, Forward+ direct PBR shading, conversion tool, stock/test/docs table conversion, build/test/format validation.
+- 2026-12-22: step 2 completed: direct-light thin-surface transmission, transmission authoring, stock/test/docs plastic material curation, conversion regression coverage, build/test/format validation.
