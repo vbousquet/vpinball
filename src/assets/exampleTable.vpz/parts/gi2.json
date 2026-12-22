@@ -53,7 +53,7 @@
     },
     {
       "center": {
-        "x": 753.2686157226563,
+        "x": 753.2686157226562,
         "y": 1290.5819091796875
       },
       "ui_locked": false,
@@ -391,7 +391,7 @@
     },
     {
       "center": {
-        "x": 620.9585571289063,
+        "x": 620.9585571289062,
         "y": 1642.5054931640625
       },
       "ui_locked": false,
@@ -534,7 +534,7 @@
     },
     {
       "center": {
-        "x": 849.6170043945313,
+        "x": 849.6170043945312,
         "y": 1799.9903564453125
       },
       "ui_locked": false,
@@ -617,8 +617,7 @@
   "mesh_radius": 20.0,
   "modulate_vs_add": 0.8999999761581421,
   "blink_pattern": "10",
-  "bulb_light": true,
-  "intensity": 7.0,
+  "intensity": 0.7000000000000001,
   "color2": 16777215,
   "color": 4234239,
   "fader": 2,
@@ -639,5 +638,6 @@
   "state": 0.0,
   "surface": "",
   "transmission_scale": 0.5,
-  "visible": true
+  "visible": true,
+  "type": 2
 }

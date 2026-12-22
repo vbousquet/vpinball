@@ -13,8 +13,8 @@
   "clearcoat_color": 0,
   "refraction_tint": 16777215,
   "is_opacity_active": false,
-  "elasticity": 0.98,
-  "elasticity_falloff": 0.21,
+  "elasticity": 0.9,
+  "elasticity_falloff": 0.17,
   "friction": 0.9,
   "scatter_angle": 5.0
 }
