@@ -144,6 +144,12 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(display_Seg),
    SHADER_TECHNIQUE(display_Seg_world),
    SHADER_TECHNIQUE(display_CRT),
+   // PBR materials (BGFX only): opaque, opaque alpha-tested, opaque untextured, transparent and transparent untextured
+   SHADER_TECHNIQUE(pbr),
+   SHADER_TECHNIQUE(pbr_at),
+   SHADER_TECHNIQUE(pbr_notex),
+   SHADER_TECHNIQUE(pbr_t),
+   SHADER_TECHNIQUE(pbr_t_notex),
    // Lottes-CRT
    SHADER_TECHNIQUE(display_CRT_world),
    // Same as above but built with the Nuance-CRT filter, the renderer picking between them per display (see Renderer::SetupCRTRender)
@@ -321,6 +327,17 @@ enum class ShaderUniform : unsigned int
    SHADER_SAMPLER(tex_refraction, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // screen space refraction
    SHADER_SAMPLER(tex_probe_depth, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // depth probe
 
+   // PBR extensions (BGFX only)
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrFactors, 1), // metallic/occlusion/roughness factors
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrEmission, 1), // emission color + intensity
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrMapFlags, 1), // bound map flags (ORM, emission)
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid, 1), // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid2, 1), // x: cell count y, y: light count
+   SHADER_SAMPLER(tex_pbr_orm, 8, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // packed occlusion/roughness/metallic
+   SHADER_SAMPLER(tex_pbr_emission, 9, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // emission map
+   SHADER_SAMPLER(tex_pbr_dfg, 11, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // GGX split-sum DFG LUT
+   SHADER_SAMPLER(tex_pbr_lights, 12, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // packed light records + cluster grid + index list
+
    // Ball Shader
    SHADER_UNIFORM(ShaderUniformType::Float4x3, orientation, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, ballViewToObj, 2), // Raytraced impostor: view space to unit sphere space, +1 Matrix for stereo
@@ -441,8 +458,19 @@ public:
    static Shader* GetCurrentShader();
    static string GetTechniqueName(ShaderTechnique technique);
    void SetTechnique(const ShaderTechnique technique);
-   void SetTechniqueMaterial(ShaderTechnique technique, const Material& mat, const bool doAlphaTest = false, const bool doNormalMapping = false, const bool doReflection = false, const bool doRefraction = false);
-   void SetBasic(const Material * const mat, Texture * const pin);
+   // Optional PBR textures & context bound on top of the base material state. When non-null and the material is
+   // a PBR one (and PBR rendering is active), the selected technique is remapped to its PBR variant. The maps use
+   // the part's base UVs; 'transparent' selects the premultiplied alpha-blended variant.
+   struct PBRTextureSet
+   {
+      Texture* normalMap = nullptr;
+      Texture* ormMap = nullptr;
+      Texture* emissionMap = nullptr;
+      bool transparent = false;
+   };
+   void SetTechniqueMaterial(ShaderTechnique technique, const Material& mat, const bool doAlphaTest = false, const bool doNormalMapping = false, const bool doReflection = false,
+      const bool doRefraction = false, const PBRTextureSet* const pbrMaps = nullptr);
+   void SetBasic(const Material* const mat, Texture* const pin, const PBRTextureSet* const pbrMaps = nullptr);
    static void SetDefaultSamplerFilter(const ShaderUniform sampler, const SamplerFilter sf);
    static SamplerFilter GetDefaultSamplerFilter(const ShaderUniform sampler);
 
@@ -496,6 +524,7 @@ private:
    int m_uniformRevisionSlots[static_cast<unsigned int>(ShaderUniform::COUNT)]; // Compact revision slot of each cacheable uniform (-1 when unused/not cacheable)
    unsigned int m_uniformRevisionCount = 0;
 #endif
+   bool m_pbrPremultiply = false; // Pending premultiplied alpha blending request (PBR transparent parts output premultiplied radiance)
 
    void Load();
    void ApplyUniform(const ShaderUniform uniformName);

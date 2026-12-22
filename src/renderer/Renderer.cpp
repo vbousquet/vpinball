@@ -22,6 +22,7 @@
 #include "renderer/VRDevice.h"
 #include "renderer/trace.h"
 #include "ui/live/LiveUI.h"
+#include "utils/bulb.h"
 #include "utils/color.h"
 
 #include "ThreadPool.h"
@@ -41,6 +42,63 @@
 #include <cvmarkersobj.h>
 using namespace Concurrency::diagnostic;
 extern marker_series series;
+#endif
+
+#if defined(ENABLE_BGFX)
+// Builds the GGX split-sum DFG LUT (Karis' environment BRDF approximation): x = NoV, y = roughness, stores (scale, bias)
+static std::shared_ptr<BaseTexture> BuildPBRDFGLUT()
+{
+   constexpr unsigned int size = 64;
+   constexpr unsigned int sampleCount = 256;
+   std::shared_ptr<BaseTexture> lut = BaseTexture::Create(size, size, BaseTexture::Format::RGBA_FP32);
+   float* const data = static_cast<float*>(lut->data());
+   for (unsigned int y = 0; y < size; y++)
+   {
+      const float roughness = (y + 0.5f) / size;
+      const float a = roughness * roughness;
+      for (unsigned int x = 0; x < size; x++)
+      {
+         const float NoV = (x + 0.5f) / size;
+         const vec3 V(sqrtf(1.f - NoV * NoV), 0.f, NoV); // Tangent space: N = (0,0,1)
+         float scale = 0.f, bias = 0.f;
+         for (unsigned int i = 0; i < sampleCount; i++)
+         {
+            // Hammersley low discrepancy sequence
+            uint32_t bits = i;
+            bits = (bits << 16u) | (bits >> 16u);
+            bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+            bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+            bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+            bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+            const Vertex2D Xi((float)i / sampleCount, (float)bits * 2.3283064365386963e-10f);
+            // GGX importance sampling of the half vector
+            const float phi = 2.f * (float)M_PI * Xi.x;
+            const float cosT = sqrtf((1.f - Xi.y) / (1.f + (a * a - 1.f) * Xi.y));
+            const float sinT = sqrtf(1.f - cosT * cosT);
+            const vec3 H(sinT * cosf(phi), sinT * sinf(phi), cosT);
+            const float VoH = saturate(V.Dot(H));
+            const vec3 L = 2.f * VoH * H - V;
+            const float NoL = saturate(L.z);
+            if (NoL <= 0.f)
+               continue;
+            const float NoH = H.z;
+            // Smith visibility (Schlick-GGX, k = a/2) * VoH / (NoH * NoV)
+            const float k = a * 0.5f;
+            const float vis = (NoL * NoV) / ((NoL * (1.f - k) + k) * (NoV * (1.f - k) + k));
+            const float Gvis = vis * VoH / NoH;
+            const float Fc = powf(1.f - VoH, 5.f);
+            scale += (1.f - Fc) * Gvis;
+            bias += Fc * Gvis;
+         }
+         float* const texel = data + 4 * (y * size + x);
+         texel[0] = scale / sampleCount;
+         texel[1] = bias / sampleCount;
+         texel[2] = 0.f;
+         texel[3] = 1.f;
+      }
+   }
+   return lut;
+}
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -155,7 +213,28 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
 #endif
    const SurfaceType rtType = m_stereo3D == STEREO_OFF || !m_renderDevice->SupportLayeredRendering() ? SurfaceType::RT_DEFAULT : SurfaceType::RT_STEREO;
 
+#ifdef ENABLE_BGFX
+   // PBR forward shading is only available on BGFX (requestable through the Player_PBR setting on compute capable GPUs)
+   m_renderDevice->m_pbrActive = m_table->GetSettings().GetPlayer_PBR() && (bgfx::getCaps()->supported & BGFX_CAPS_COMPUTE) != 0;
+#endif
+
    view->SetupTargets(renderWidthAA, renderHeightAA, rtType, renderFormat, nMSAASamples);
+
+#ifdef ENABLE_BGFX
+   if (m_renderDevice->m_pbrActive)
+   {
+      m_renderDevice->m_pbrDFG = std::make_shared<Sampler>(m_renderDevice, "PBR DFG LUT"s, BuildPBRDFGLUT(), true);
+      m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_dfg, m_renderDevice->m_pbrDFG);
+      // Forward+ clustered light list: CPU-built each frame, packed into an updatable RGBA32F texture
+      m_renderDevice->m_pbrLightListTex = bgfx::createTexture2D(256, 32, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_NONE);
+      bgfx::setName(m_renderDevice->m_pbrLightListTex, "PBR Light List");
+      m_renderDevice->m_pbrLightList
+         = std::make_shared<Sampler>(m_renderDevice, "PBR Light List"s, SurfaceType::RT_DEFAULT, m_renderDevice->m_pbrLightListTex, bgfx::TextureFormat::RGBA32F, 256, 32, true);
+      m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_lights, m_renderDevice->m_pbrLightList);
+      m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, 0.f, 0.f, 0.f, 1.f);
+      m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, 1.f, 0.f, 0.f, 0.f);
+   }
+#endif
 
    // Initialize shaders
    m_renderDevice->m_basicShader->SetVector(
@@ -1538,6 +1617,139 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
    m_render_mask = prevRenderMask;
 }
 
+#if defined(ENABLE_BGFX)
+// Builds the Forward+ light list: a world-space XY cluster grid over the table bounds, packed into a RGBA32F
+// texture (256x32 texels): [0,512) light records ((pos,range) then (radiance,mode)), [512,1024) grid cells
+// (start,count), [1024,+) the light index list. The upload runs inside RenderFrame::Execute through a
+// begin-of-frame command so it lands on the render thread.
+void Renderer::BuildPBRLightList()
+{
+   constexpr int texW = 256, texH = 32;
+   constexpr int maxLights = 256, gridBase = 512, indexBase = 1024;
+   constexpr int maxIndices = texW * texH - indexBase, maxPerCell = 16;
+
+   // Cell size adapts to the table bounds (>= 64 units) so any playfield fits the fixed 32x16 grid capacity
+   const float tableW = m_table->m_right - m_table->m_left;
+   const float tableH = m_table->m_bottom - m_table->m_top;
+   const float cellSize = max(64.f, max(tableW / 32.f, tableH / 16.f));
+   const int cellsX = clamp(static_cast<int>(ceilf(tableW / cellSize)), 1, 32);
+   const int cellsY = clamp(static_cast<int>(ceilf(tableH / cellSize)), 1, 16);
+   const int cellCount = cellsX * cellsY;
+
+   // Intensity to linear radiance scale: intensity is the authored emission power, irradiance = intensity / (4.pi.d_m^2),
+   // with the shader attenuation evaluated on distances in VPX units (1 VPU ~= 0.54mm)
+   const float intensityToLinear = 1.f / (4.f * (float)M_PI * 0.0005396875f * 0.0005396875f);
+
+   // Collect the contributing lights (opt-in through the light's PBR type, per-frame animated intensity)
+   struct LightEntry
+   {
+      Vertex3Ds pos;
+      float range;
+      vec4 radiance;
+      int index;
+   };
+   LightEntry entries[maxLights];
+   int lightCount = 0;
+   vector<uint8_t> counts(cellCount, 0);
+   for (IEditable* const part : m_table->GetParts())
+   {
+      if (part->GetItemType() != eItemLight)
+         continue;
+      const Light* const light = static_cast<const Light*>(part);
+      if (light->m_d.m_type != LightType::PBR || !light->m_d.m_visible || light->m_currentIntensity <= 0.f || light->m_desktopBackdrop)
+         continue;
+      if (lightCount >= maxLights)
+         break;
+
+      // Same tinting as the legacy lightmap path: base color modulated by the incandescent filament temperature
+      vec4 tint = convertColor(light->m_d.m_color, 1.f);
+      if (light->m_d.m_fader == FADER_INCANDESCENT)
+      {
+         float tint2700[3], ftint[3];
+         bulb_filament_temperature_to_tint(2700.f, tint2700);
+         bulb_filament_temperature_to_tint((float)light->m_currentFilamentTemperature, ftint);
+         tint.x *= ftint[0] / tint2700[0];
+         tint.y *= ftint[1] / tint2700[1];
+         tint.z *= ftint[2] / tint2700[2];
+      }
+      LightEntry& e = entries[lightCount];
+      e.pos = Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
+      e.range = max(light->m_d.m_falloff, 1.f);
+      const float radiance = light->m_currentIntensity * intensityToLinear;
+      e.radiance = vec4(tint.x * radiance, tint.y * radiance, tint.z * radiance, 0.f);
+      e.index = lightCount;
+      lightCount++;
+
+      // Bucket into all cells overlapped by the light range (cell count caps at maxPerCell lights)
+      const int x0 = clamp(static_cast<int>(floorf((e.pos.x - e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
+      const int x1 = clamp(static_cast<int>(floorf((e.pos.x + e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
+      const int y0 = clamp(static_cast<int>(floorf((e.pos.y - e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);
+      const int y1 = clamp(static_cast<int>(floorf((e.pos.y + e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);
+      for (int y = y0; y <= y1; y++)
+         for (int x = x0; x <= x1; x++)
+            counts[y * cellsX + x]++;
+   }
+
+   // Pack the texture: light records, grid cells (prefix summed start offsets), index list
+   vector<float> texData(texW * texH * 4, 0.f);
+   int indexCount = 0;
+   for (int cell = 0; cell < cellCount; cell++)
+   {
+      const int start = indexCount;
+      const int count = min(static_cast<int>(counts[cell]), maxPerCell);
+      indexCount += count;
+      float* const cellTexel = texData.data() + (gridBase + cell) * 4;
+      cellTexel[0] = (float)start;
+      cellTexel[1] = (float)count;
+      counts[cell] = 0; // reuse as the running write offset
+   }
+   for (int i = 0; i < lightCount; i++)
+   {
+      const LightEntry& e = entries[i];
+      float* const rec = texData.data() + i * 8;
+      rec[0] = e.pos.x;
+      rec[1] = e.pos.y;
+      rec[2] = e.pos.z;
+      rec[3] = e.range;
+      rec[4] = e.radiance.x;
+      rec[5] = e.radiance.y;
+      rec[6] = e.radiance.z;
+      rec[7] = e.radiance.w;
+      const int x0 = clamp(static_cast<int>(floorf((e.pos.x - e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
+      const int x1 = clamp(static_cast<int>(floorf((e.pos.x + e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
+      const int y0 = clamp(static_cast<int>(floorf((e.pos.y - e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);
+      const int y1 = clamp(static_cast<int>(floorf((e.pos.y + e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);
+      for (int y = y0; y <= y1; y++)
+         for (int x = x0; x <= x1; x++)
+         {
+            const int cell = y * cellsX + x;
+            const int slot = counts[cell]++;
+            if (slot < maxPerCell)
+            {
+               const int idx = static_cast<int>(texData[(gridBase + cell) * 4]) + slot;
+               if (idx < maxIndices)
+                  texData[(indexBase + idx) * 4] = (float)e.index;
+            }
+         }
+   }
+
+   m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, m_table->m_left, m_table->m_top, 1.f / cellSize, (float)cellsX);
+   m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, (float)cellsY, (float)lightCount, 0.f, 0.f);
+   m_renderDevice->AddBeginOfFrameCmd([rd = m_renderDevice, data = std::move(texData)]()
+      { bgfx::updateTexture2D(rd->m_pbrLightListTex, 0, 0, 0, 0, 256, 32, bgfx::copy(data.data(), static_cast<uint32_t>(data.size() * sizeof(float)))); });
+}
+#endif
+
+Shader::PBRTextureSet Renderer::GetPBRTextureSet(const BaseProperty& partData, const bool transparent) const
+{
+   Shader::PBRTextureSet pbrMaps;
+   pbrMaps.normalMap = m_table->GetImage(partData.m_szNormalMap);
+   pbrMaps.ormMap = m_table->GetImage(partData.m_szORMMap);
+   pbrMaps.emissionMap = m_table->GetImage(partData.m_szEmissionMap);
+   pbrMaps.transparent = transparent;
+   return pbrMaps;
+}
+
 void Renderer::RenderMesh(const unsigned int renderMask, RenderMeshDesc& draw, const VisualMaterial& mat)
 {
    assert(draw.mesh != nullptr);
@@ -1587,7 +1799,7 @@ void Renderer::RenderMesh(const unsigned int renderMask, RenderMeshDesc& draw, c
          const bool alphaTest = mat.image != nullptr && mat.image->m_alphaTestValue >= 0.f && !mat.image->IsOpaque();
          shader->SetTechniqueMaterial(
             mat.technique != VisualMaterial::AUTO_TECHNIQUE ? mat.technique : (mat.image ? ShaderTechnique::basic_with_texture : ShaderTechnique::basic_without_texture), *mat.material,
-            alphaTest, mat.normalMap != nullptr, mat.doReflection, mat.doRefraction);
+            alphaTest, mat.normalMap != nullptr, mat.doReflection, mat.doRefraction, &mat.pbrMaps);
          if (mat.image != nullptr)
          {
             shader->SetTexture(ShaderUniform::tex_base_color, mat.image, false, mat.filter, mat.clampU, mat.clampV);

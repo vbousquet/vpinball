@@ -343,6 +343,7 @@ void Kicker::Render(const unsigned int renderMask)
       cupMaterial.image = m_d.m_kickertype == KickerHoleSimple ? nullptr : m_texture.get();
       cupMaterial.hasTextureAlpha = cupMaterial.image != nullptr && !cupMaterial.image->IsOpaque();
       cupMaterial.forceAlphaBlend = true;
+      cupMaterial.pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
       m_renderer->RenderMesh(renderMask, cup, cupMaterial);
    }
 }
@@ -511,6 +512,9 @@ void Kicker::Save(IObjectWriter& writer, const bool saveForUndo)
    writer.WriteFloat(FID(RADI), m_d.m_radius);
    writer.WriteBool(FID(TMON), m_timerEnabled);
    writer.WriteInt(FID(TMIN), m_timerInterval);
+   writer.WriteString(FID(NRMA), m_d.m_szNormalMap);
+   writer.WriteString(FID(ORMA), m_d.m_szORMMap);
+   writer.WriteString(FID(EMIS), m_d.m_szEmissionMap);
    writer.WriteString(FID(MATR), m_d.m_szMaterial);
    writer.WriteString(FID(SURF), m_d.m_szSurface);
    writer.WriteBool(FID(EBLD), m_d.m_enabled);
@@ -547,6 +551,9 @@ void Kicker::Load(IObjectReader& reader)
          case FID(KHAC): m_d.m_hitAccuracy = reader.AsFloat(); break;
          case FID(KHHI): m_d.m_hit_height = reader.AsFloat(); break;
          case FID(KORI): m_d.m_orientation = reader.AsFloat(); break;
+         case FID(NRMA): m_d.m_szNormalMap = reader.AsString(); break;
+         case FID(ORMA): m_d.m_szORMMap = reader.AsString(); break;
+         case FID(EMIS): m_d.m_szEmissionMap = reader.AsString(); break;
          case FID(MATR): m_d.m_szMaterial = reader.AsString(); break;
          case FID(TMON): m_timerEnabled = reader.AsBool(); break;
          case FID(TMIN): m_timerInterval = reader.AsInt(); break;

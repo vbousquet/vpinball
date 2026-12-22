@@ -47,6 +47,9 @@ HRESULT Rubber::Init(const float x, const float y, const bool fromMouseClick, co
 #define LinkProp(field, prop) field = fromMouseClick ? g_settingsService.GetAppSettings().GetDefaultPropsRubber_##prop() : Settings::GetDefaultPropsRubber_##prop##_Default()
 void Rubber::SetDefaults(const bool fromMouseClick)
 {
+   m_d.m_szNormalMap.clear();
+   m_d.m_szORMMap.clear();
+   m_d.m_szEmissionMap.clear();
    LinkProp(m_d.m_height, Height);
    LinkProp(m_d.m_thickness, Thickness);
    LinkProp(m_d.m_hitEvent, HitEvent);
@@ -595,12 +598,12 @@ void Rubber::Render(const unsigned int renderMask)
    const bool isUIPass = renderMask & Renderer::UI_EDGES || renderMask & Renderer::UI_FILL;
    TRACE_FUNCTION();
 
-   if (!m_d.m_visible
-   || (isReflectionPass && !m_d.m_reflectionEnabled)
-   || m_d.m_thickness == 0
-   || (isDynamicOnly && m_d.m_staticRendering)
-   || (isStaticOnly && !m_d.m_staticRendering)
-   || m_meshBuffer == nullptr) // Degenerate curve
+   const Material *const mat = m_ptable->GetMaterial(m_d.m_szMaterial);
+   // PBR materials are always dynamic: their shading state can not be frozen in the static accumulation
+   const bool isPBR = m_renderer->m_renderDevice->m_pbrActive && mat->m_type == Material::MaterialType::PBR;
+
+   if (!m_d.m_visible || (isReflectionPass && !m_d.m_reflectionEnabled) || m_d.m_thickness == 0 || (isDynamicOnly && m_d.m_staticRendering && !isPBR)
+      || (isStaticOnly && (!m_d.m_staticRendering || isPBR)) || m_meshBuffer == nullptr) // Degenerate curve
       return;
 
    if (m_dynamicVertexBufferRegenerate && !m_d.m_staticRendering)
@@ -624,6 +627,7 @@ void Rubber::Render(const unsigned int renderMask)
       material.material = m_ptable->GetMaterial(m_d.m_szMaterial);
       material.image = pin;
       material.hasTextureAlpha = pin != nullptr && !pin->IsOpaque();
+      material.pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
    }
    m_renderer->RenderMesh(renderMask, body, material);
 }
@@ -644,6 +648,9 @@ void Rubber::Save(IObjectWriter& writer, const bool saveForUndo)
    writer.WriteInt(FID(TMIN), m_timerInterval);
    writer.WriteWideString(FID(NAME), MakeWString(m_name));
    writer.WriteString(FID(IMAG), m_d.m_szImage);
+   writer.WriteString(FID(NRMA), m_d.m_szNormalMap);
+   writer.WriteString(FID(ORMA), m_d.m_szORMMap);
+   writer.WriteString(FID(EMIS), m_d.m_szEmissionMap);
    writer.WriteFloat(FID(ELAS), m_d.m_elasticity);
    writer.WriteFloat(FID(ELFO), m_d.m_elasticityFalloff);
    writer.WriteFloat(FID(RFCT), m_d.m_friction);
@@ -681,6 +688,9 @@ void Rubber::Load(IObjectReader& reader)
          case FID(TMON): m_timerEnabled = reader.AsBool(); break;
          case FID(TMIN): m_timerInterval = reader.AsInt(); break;
          case FID(IMAG): m_d.m_szImage = reader.AsString(); break;
+         case FID(NRMA): m_d.m_szNormalMap = reader.AsString(); break;
+         case FID(ORMA): m_d.m_szORMMap = reader.AsString(); break;
+         case FID(EMIS): m_d.m_szEmissionMap = reader.AsString(); break;
          case FID(NAME): m_name = MakeString(reader.AsWideString()); break;
          case FID(ELAS): m_d.m_elasticity = reader.AsFloat(); break;
          case FID(ELFO): m_d.m_elasticityFalloff = reader.AsFloat(); break;

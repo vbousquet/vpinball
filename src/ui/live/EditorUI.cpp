@@ -77,6 +77,7 @@ EditorUI::EditorUI(LiveUI &liveUI)
    , m_elementTableDialog(*this)
    , m_physicsProfileWizard(*this)
    , m_inspectionModal(*this)
+   , m_pbrConvertModal(*this)
    , m_partLibrary(*this)
    , m_scriptPanel(*this)
    , m_packWatcher(*this)
@@ -227,6 +228,7 @@ void EditorUI::Close()
    m_elementTableDialog.Close();
    m_physicsProfileWizard.Close();
    m_inspectionModal.Close();
+   m_pbrConvertModal.Close();
    m_partLibrary.CancelPlacement(); // Drops a pending pack placement; the part library and script areas stay in the layout
    SaveAreaLayoutSettings(); // The layout and the view setups survive the session end
    m_renderer->DisableStaticPrePass(false);
@@ -1056,6 +1058,7 @@ void EditorUI::RenderUI()
    m_elementTableDialog.Render();
    m_physicsProfileWizard.Render();
    m_inspectionModal.Render();
+   m_pbrConvertModal.Render();
    m_partLibrary.Update();
    m_scriptPanel.Update();
 

@@ -878,6 +878,7 @@ void RenderView::RenderStatics()
    {
       rd->SetRenderTarget("Render Background"s, GetMSAABackBufferTexture());
       DrawBackground();
+      PreparePBRPasses();
       rd->SetRenderTarget("Render Scene"s, GetMSAABackBufferTexture(), true, true); // Force new pass to avoid sorting background draw calls with 3D rendering draw calls
       return;
    }
@@ -1040,7 +1041,21 @@ void RenderView::RenderStatics()
       rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
       rd->m_FBShader->SetTextureNull(ShaderUniform::tex_fb_unfiltered);
    }
+   PreparePBRPasses();
    rd->SetRenderTarget("Render Scene"s, GetMSAABackBufferTexture(), true, true); // Force new pass to avoid sorting the statics composite draw calls with 3D rendering draw calls
+}
+
+void RenderView::PreparePBRPasses()
+{
+   Renderer* const r = m_renderer;
+   RenderDevice* const rd = r->m_renderDevice;
+   if (!rd->m_pbrActive)
+      return;
+
+   // Forward+ light list: light states animate per frame so the cluster grid is rebuilt and uploaded each frame
+#ifdef ENABLE_BGFX
+   r->BuildPBRLightList();
+#endif
 }
 
 void RenderView::RenderDynamics()

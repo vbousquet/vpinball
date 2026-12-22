@@ -138,22 +138,28 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(display_Seg),
    SHADER_TECHNIQUE(display_Seg_world),
    SHADER_TECHNIQUE(display_CRT),
-   // Lottes-CRT
+   // PBR materials (BGFX only): opaque, opaque alpha-tested, opaque untextured, transparent and transparent untextured
+   SHADER_TECHNIQUE(pbr),
+   SHADER_TECHNIQUE(pbr_at),
+   SHADER_TECHNIQUE(pbr_notex),
+   SHADER_TECHNIQUE(pbr_t),
+   SHADER_TECHNIQUE(pbr_t_notex),
    SHADER_TECHNIQUE(display_CRT_world),
-   // Same as above but built with the Nuance-CRT filter, the renderer picking between them per display (see Renderer::SetupCRTRender)
    SHADER_TECHNIQUE(display_CRTnuance_world),
-
+   // Lottes-CRT
    SHADER_TECHNIQUE(basic_noDMD),
+   // Same as above but built with the Nuance-CRT filter, the renderer picking between them per display (see Renderer::SetupCRTRender)
    SHADER_TECHNIQUE(basic_noDMD_notex),
+
    SHADER_TECHNIQUE(basic_noDMD_world),
-
    SHADER_TECHNIQUE(basic_noLight),
-
    SHADER_TECHNIQUE(bulb_light),
+
    SHADER_TECHNIQUE(bulb_light_with_ball_shadows),
 
    SHADER_TECHNIQUE(fb_rhtonemap),
    SHADER_TECHNIQUE(fb_rhtonemap_AO),
+
    SHADER_TECHNIQUE(fb_rhtonemap_no_filter),
    SHADER_TECHNIQUE(fb_rhtonemap_AO_no_filter),
    SHADER_TECHNIQUE(fb_fmtonemap),
@@ -172,9 +178,9 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(fb_wcgtonemap_AO),
    SHADER_TECHNIQUE(fb_wcgtonemap_no_filter),
    SHADER_TECHNIQUE(fb_wcgtonemap_AO_no_filter),
-
    SHADER_TECHNIQUE(fb_blur_horiz7x7),
    SHADER_TECHNIQUE(fb_blur_vert7x7),
+
    SHADER_TECHNIQUE(fb_blur_horiz9x9),
    SHADER_TECHNIQUE(fb_blur_vert9x9),
    SHADER_TECHNIQUE(fb_blur_horiz11x11),
@@ -191,7 +197,6 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(fb_blur_vert27x27),
    SHADER_TECHNIQUE(fb_blur_horiz39x39),
    SHADER_TECHNIQUE(fb_blur_vert39x39),
-
    SHADER_TECHNIQUE(AO),
    SHADER_TECHNIQUE(fb_AO), // Display debug AO
    SHADER_TECHNIQUE(fb_AO_static), // Apply AO during static prerender pass (no tonemapping)
@@ -215,14 +220,14 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(FAAA),
    SHADER_TECHNIQUE(CAS),
    SHADER_TECHNIQUE(BilateralSharp_CAS),
-#ifndef __OPENGLES__
    SHADER_TECHNIQUE(SMAA_ColorEdgeDetection),
    SHADER_TECHNIQUE(SMAA_BlendWeightCalculation),
+#ifndef __OPENGLES__
    SHADER_TECHNIQUE(SMAA_NeighborhoodBlending),
-#endif
-
    SHADER_TECHNIQUE(stereo_SBS),
    SHADER_TECHNIQUE(stereo_TB),
+#endif
+
    SHADER_TECHNIQUE(stereo_Int),
    SHADER_TECHNIQUE(stereo_Flipped_Int),
    SHADER_TECHNIQUE(Stereo_sRGBAnaglyph),
@@ -326,6 +331,17 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_SAMPLER(tex_reflection, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // plane reflection
    SHADER_SAMPLER(tex_refraction, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // screen space refraction
    SHADER_SAMPLER(tex_probe_depth, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // depth probe
+
+   // PBR extensions (BGFX only)
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrFactors, 1), // metallic/occlusion/roughness factors
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrEmission, 1), // emission color + intensity
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrMapFlags, 1), // bound map flags (ORM, emission)
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid, 1), // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid2, 1), // x: cell count y, y: light count
+   SHADER_SAMPLER(tex_pbr_orm, 8, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // packed occlusion/roughness/metallic
+   SHADER_SAMPLER(tex_pbr_emission, 9, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // emission map
+   SHADER_SAMPLER(tex_pbr_dfg, 11, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // GGX split-sum DFG LUT
+   SHADER_SAMPLER(tex_pbr_lights, 12, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // packed light records + cluster grid + index list
 
    // Ball Shader
    SHADER_UNIFORM(ShaderUniformType::Float4x3, orientation, 1),
@@ -809,9 +825,15 @@ void Shader::SetMaterial(const Material* const mat, const bool has_alpha)
    // - alpha blending is only performed if there is an alpha channel or a 'meaningfull' (not 0.999) alpha value (for performance reasons), [Note that Flupper uses near opaque at 0.99 with a light below for his inserts]
    // - alpha test is only applied if there is some alpha and a positive test threshold (to allow early depth testing).
    if (bOpacityActive && (has_alpha || alpha < 0.999f))
+   {
       m_renderDevice->EnableAlphaBlend(false);
+      // PBR transparent parts output premultiplied radiance (specular is not modulated by coverage)
+      if (m_pbrPremultiply)
+         m_renderDevice->SetRenderState(RenderState::SRCBLEND, RenderState::ONE);
+   }
    else
       m_renderDevice->SetRenderState(RenderState::ALPHABLENDENABLE, RenderState::RS_FALSE);
+   m_pbrPremultiply = false; // Consumed flag: do not leak into the next draw's blend state
 }
 
 void Shader::SetAlphaTestValue(const float value)
@@ -845,18 +867,45 @@ void Shader::SetLightImageBackglassMode(const bool imageMode, const bool backgla
    SetBool(ShaderUniform::lightingOff, imageMode || backglassMode); // at the moment can be combined into a single bool due to what the shader actually does in the end
 }
 
-void Shader::SetTechniqueMaterial(ShaderTechnique technique, const Material& mat, const bool doAlphaTest, const bool doNormalMapping, const bool doReflections, const bool doRefractions)
+void Shader::SetTechniqueMaterial(
+   ShaderTechnique technique, const Material& mat, const bool doAlphaTest, const bool doNormalMapping, const bool doReflections, const bool doRefractions, const PBRTextureSet* const pbrMaps)
 {
    ShaderTechnique tech = technique;
    const bool isMetal = mat.m_type == Material::MaterialType::METAL;
+   m_pbrPremultiply = false;
 
-   #if defined(ENABLE_BGFX)
+#if defined(ENABLE_BGFX)
    // For BGFX doReflections is computed from the reflection factor
    SetVector(ShaderUniform::u_basic_shade_mode, isMetal, doNormalMapping, doRefractions, ShaderState::m_disableMipmaps ? 1.f : 0.f);
    if (tech == ShaderTechnique::basic_with_texture && doAlphaTest)
       tech = ShaderTechnique::basic_with_texture_at;
 
-   #elif defined(ENABLE_OPENGL)
+   // PBR materials are routed to their dedicated variants (basic techniques only; unsupported parts keep legacy shading)
+   if (pbrMaps != nullptr && mat.m_type == Material::MaterialType::PBR && m_renderDevice->m_pbrActive
+      && (technique == ShaderTechnique::basic_with_texture || technique == ShaderTechnique::basic_without_texture))
+   {
+      const bool textured = technique == ShaderTechnique::basic_with_texture;
+      SetVector(ShaderUniform::u_basic_shade_mode, 0.f, (pbrMaps->normalMap != nullptr) ? 1.f : 0.f, 0.f, ShaderState::m_disableMipmaps ? 1.f : 0.f);
+      SetTexture(ShaderUniform::tex_base_normalmap, pbrMaps->normalMap, true);
+      SetTexture(ShaderUniform::tex_pbr_orm, pbrMaps->ormMap, true);
+      SetTexture(ShaderUniform::tex_pbr_emission, pbrMaps->emissionMap, true);
+      SetVector(ShaderUniform::pbrFactors, mat.m_fMetallic, mat.m_fOcclusion, mat.m_fRoughness, 0.f);
+      const vec4 emission = convertColor(mat.m_cEmission, mat.m_fEmissionIntensity);
+      SetVector(ShaderUniform::pbrEmission, &emission);
+      SetVector(ShaderUniform::pbrMapFlags, pbrMaps->ormMap != nullptr ? 1.f : 0.f, pbrMaps->emissionMap != nullptr ? 1.f : 0.f, 0.f, 0.f);
+      if (pbrMaps->transparent)
+      {
+         tech = textured ? ShaderTechnique::pbr_t : ShaderTechnique::pbr_t_notex;
+         m_pbrPremultiply = true;
+         // The caller may have already enabled blending (SetMaterial before SetTechniqueMaterial call order)
+         if (m_renderDevice->GetActiveRenderState().GetRenderState(RenderState::ALPHABLENDENABLE) == RenderState::RS_TRUE)
+            m_renderDevice->SetRenderState(RenderState::SRCBLEND, RenderState::ONE);
+      }
+      else
+         tech = !textured ? ShaderTechnique::pbr_notex : (doAlphaTest ? ShaderTechnique::pbr_at : ShaderTechnique::pbr);
+   }
+
+#elif defined(ENABLE_OPENGL)
    // For OpenGL doReflections is computed from the reflection factor
    SetBool(ShaderUniform::is_metal, isMetal);
    SetBool(ShaderUniform::doNormalMapping, doNormalMapping);
@@ -864,7 +913,7 @@ void Shader::SetTechniqueMaterial(ShaderTechnique technique, const Material& mat
    if (tech == ShaderTechnique::basic_with_texture && doAlphaTest)
       tech = ShaderTechnique::basic_with_texture_at;
 
-   #elif defined(ENABLE_DX9)
+#elif defined(ENABLE_DX9)
    switch (technique)
    {
    case ShaderTechnique::basic_with_texture:
@@ -936,7 +985,7 @@ void Shader::SetTechniqueMaterial(ShaderTechnique technique, const Material& mat
    case ShaderTechnique::light_without_texture: if (isMetal) tech = ShaderTechnique::light_without_texture_isMetal; break;
    default: assert(false); // Unsupported
    }
-   #endif
+#endif
    SetTechnique(tech);
 }
 
@@ -962,18 +1011,18 @@ void Shader::SetTechnique(ShaderTechnique technique)
    m_state->m_technique = technique;
 }
 
-void Shader::SetBasic(const Material * const mat, Texture * const pin)
+void Shader::SetBasic(const Material* const mat, Texture* const pin, const PBRTextureSet* const pbrMaps)
 {
    if (pin)
    {
-      SetTechniqueMaterial(ShaderTechnique::basic_with_texture, *mat, pin->m_alphaTestValue >= 0.f && !pin->IsOpaque());
+      SetTechniqueMaterial(ShaderTechnique::basic_with_texture, *mat, pin->m_alphaTestValue >= 0.f && !pin->IsOpaque(), false, false, false, pbrMaps);
       SetTexture(ShaderUniform::tex_base_color, pin); //, SF_TRILINEAR, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT);
       SetAlphaTestValue(pin->m_alphaTestValue);
       SetMaterial(mat, !pin->IsOpaque());
    }
    else
    {
-      SetTechniqueMaterial(ShaderTechnique::basic_without_texture, *mat);
+      SetTechniqueMaterial(ShaderTechnique::basic_without_texture, *mat, false, false, false, false, pbrMaps);
       SetMaterial(mat, false);
    }
 }
@@ -1379,17 +1428,22 @@ void Shader::loadProgram(const bgfx::EmbeddedShader* embeddedShaders, ShaderTech
 
    // Direct3D 11/12 shaderc reflection only reports *live sampler states* and used
    // cbuffer variables: textures bound without their paired SamplerState (SMAA's
-   // standalone LinearSampler/PointSampler, texelFetch'd displayTex, the raw
-   // Texture2DMS tex_depth) are invisible to reflection so bgfx cannot report them.
+   // standalone LinearSampler/PointSampler, texelFetch'd displayTex and tex_pbr_lights,
+   // the raw Texture2DMS tex_depth) are invisible to reflection so bgfx cannot report them.
    // They are still bound by texture stage, so declare them explicitly for DX only.
    if (bgfx::getRendererType() == bgfx::RendererType::Direct3D11 || bgfx::getRendererType() == bgfx::RendererType::Direct3D12)
    {
       static const std::pair<ShaderTechnique, std::vector<ShaderUniform>> d3dSamplerExtras[] = {
-         { ShaderTechnique::SMAA_ColorEdgeDetection,     { ShaderUniform::tex_fb_filtered } },
+         { ShaderTechnique::SMAA_ColorEdgeDetection, { ShaderUniform::tex_fb_filtered } },
          { ShaderTechnique::SMAA_BlendWeightCalculation, { ShaderUniform::edgesTex, ShaderUniform::areaTex, ShaderUniform::searchTex } },
-         { ShaderTechnique::SMAA_NeighborhoodBlending,   { ShaderUniform::blendTex, ShaderUniform::tex_fb_filtered } },
-         { ShaderTechnique::display_DMD,                 { ShaderUniform::displayTex } },
-         { ShaderTechnique::display_DMD_world,           { ShaderUniform::displayTex } },
+         { ShaderTechnique::SMAA_NeighborhoodBlending, { ShaderUniform::blendTex, ShaderUniform::tex_fb_filtered } },
+         { ShaderTechnique::display_DMD, { ShaderUniform::displayTex } },
+         { ShaderTechnique::display_DMD_world, { ShaderUniform::displayTex } },
+         { ShaderTechnique::pbr, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_at, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_notex, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_t, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_t_notex, { ShaderUniform::tex_pbr_lights } },
       };
       for (const auto& [tech, extra] : d3dSamplerExtras)
          if (tech == technique)
@@ -1412,6 +1466,7 @@ void Shader::loadProgram(const bgfx::EmbeddedShader* embeddedShaders, ShaderTech
 #include "shaders/bgfx_imgui.h"
 #include "shaders/bgfx_ball.h"
 #include "shaders/bgfx_basic.h"
+#include "shaders/bgfx_pbr.h"
 #include "shaders/bgfx_dmd.h"
 #include "shaders/bgfx_flasher.h"
 #include "shaders/bgfx_light.h"
@@ -1436,6 +1491,9 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_decal_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_classic_light_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_classic_light_notex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_notex_ballshadow), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex_ballshadow), BGFX_EMBEDDED_SHADER(vs_vr_mask),
+      // PBR material shaders
+      BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_noat), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_notex),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_notex),
       // Ball shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_raycast), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_trail),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_nodecal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_nodecal),
@@ -1504,6 +1562,12 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture,    STEREO(vs_basic_tex_noclip),           STEREO(fs_unshaded_tex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_without_texture_shadow, STEREO(vs_basic_notex_noclip),  STEREO(fs_unshaded_notex_ballshadow_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture_shadow, STEREO(vs_basic_tex_noclip),       STEREO(fs_unshaded_tex_ballshadow_noclip));
+      // PBR material variants
+      loadProgram(embeddedShaders, ShaderTechnique::pbr, STEREO(vs_pbr_noclip), STEREO(fs_pbr_tex_noat_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_at, STEREO(vs_pbr_noclip), STEREO(fs_pbr_tex_at_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_notex, STEREO(vs_pbr_noclip), STEREO(fs_pbr_notex_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_tex_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_notex_noclip));
       // Variants with a clipping plane
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture,       STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_noat_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::basic_with_texture_at,    STEREO(vs_basic_tex_clip),           STEREO(fs_basic_tex_at_clip), true);
@@ -1518,6 +1582,12 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture,    STEREO(vs_basic_tex_clip),           STEREO(fs_unshaded_tex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_without_texture_shadow, STEREO(vs_basic_notex_clip),  STEREO(fs_unshaded_notex_ballshadow_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::unshaded_with_texture_shadow, STEREO(vs_basic_tex_clip),       STEREO(fs_unshaded_tex_ballshadow_clip), true);
+      // PBR material variants
+      loadProgram(embeddedShaders, ShaderTechnique::pbr, STEREO(vs_pbr_clip), STEREO(fs_pbr_tex_noat_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_at, STEREO(vs_pbr_clip), STEREO(fs_pbr_tex_at_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_notex, STEREO(vs_pbr_clip), STEREO(fs_pbr_notex_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_tex_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_notex_clip), true);
       // VR masking
       if (m_isStereo)
          loadProgram(embeddedShaders, ShaderTechnique::vr_mask, "vs_vr_mask", "fs_unshaded_notex_noclip");

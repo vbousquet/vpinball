@@ -284,6 +284,14 @@ public:
 
    int m_singleLayerRendering = -1; // if positive, newly created passes will only render to the corresponding layer of their stereo render target
 
+   // PBR (Forward+) rendering state (BGFX only)
+   bool m_pbrActive = false; // True when PBR materials are shaded through the dedicated PBR path (Player_PBR setting && supported backend)
+   std::shared_ptr<Sampler> m_pbrDFG; // GGX split-sum DFG LUT (tex_pbr_dfg)
+   std::shared_ptr<Sampler> m_pbrLightList; // Packed PBR light list (tex_pbr_lights): light records + cluster grid + index list
+#if defined(ENABLE_BGFX)
+   bgfx::TextureHandle m_pbrLightListTex = BGFX_INVALID_HANDLE; // Updatable RGBA32F backing store of m_pbrLightList
+#endif
+
 private:
    const bool m_isAnaglyph;
    const bool m_isVR;

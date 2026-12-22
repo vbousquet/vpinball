@@ -305,6 +305,9 @@ HRESULT Bumper::Init(const float x, const float y, const bool fromMouseClick, co
 #define LinkProp(field, prop) field = fromMouseClick ? g_settingsService.GetAppSettings().GetDefaultPropsBumper_##prop() : Settings::GetDefaultPropsBumper_##prop##_Default()
 void Bumper::SetDefaults(const bool fromMouseClick)
 {
+   m_d.m_szNormalMap.clear();
+   m_d.m_szORMMap.clear();
+   m_d.m_szEmissionMap.clear();
    LinkProp(m_d.m_radius, Radius);
    LinkProp(m_d.m_heightScale, HeightScale);
    LinkProp(m_d.m_ringSpeed, RingSpeed);
@@ -543,7 +546,9 @@ void Bumper::Render(const unsigned int renderMask)
 
       VisualMaterial material;
       const Material *const mat = isUIPass ? nullptr : m_ptable->GetMaterial(m_d.m_szBaseMaterial);
-      if (isUIPass || (!mat->m_bOpacityActive && !isDynamicOnly) || (mat->m_bOpacityActive && !isStaticOnly))
+      // PBR materials are always dynamic: their shading state can not be frozen in the static accumulation
+      const bool isPBR = mat != nullptr && m_renderer->m_renderDevice->m_pbrActive && mat->m_type == Material::MaterialType::PBR;
+      if (isUIPass || (isPBR ? !isStaticOnly : ((!mat->m_bOpacityActive && !isDynamicOnly) || (mat->m_bOpacityActive && !isStaticOnly))))
       {
          if (!isUIPass)
          {
@@ -553,6 +558,7 @@ void Bumper::Render(const unsigned int renderMask)
             material.material = mat;
             material.image = m_baseTexture.get();
             material.hasTextureAlpha = material.image != nullptr && !material.image->IsOpaque();
+            material.pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
          }
          m_renderer->RenderMesh(renderMask, base, material);
       }
@@ -572,7 +578,8 @@ void Bumper::Render(const unsigned int renderMask)
 
       VisualMaterial material;
       const Material *const mat = isUIPass ? nullptr : m_ptable->GetMaterial(m_d.m_szCapMaterial);
-      if (isUIPass || (!mat->m_bOpacityActive && !isDynamicOnly) || (mat->m_bOpacityActive && !isStaticOnly))
+      const bool isPBR = mat != nullptr && m_renderer->m_renderDevice->m_pbrActive && mat->m_type == Material::MaterialType::PBR;
+      if (isUIPass || (isPBR ? !isStaticOnly : ((!mat->m_bOpacityActive && !isDynamicOnly) || (mat->m_bOpacityActive && !isStaticOnly))))
       {
          if (!isUIPass)
          {
@@ -582,6 +589,7 @@ void Bumper::Render(const unsigned int renderMask)
             material.material = mat;
             material.image = m_capTexture.get();
             material.hasTextureAlpha = material.image != nullptr && !material.image->IsOpaque();
+            material.pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
          }
          m_renderer->RenderMesh(renderMask, cap, material);
       }
@@ -621,6 +629,7 @@ void Bumper::Render(const unsigned int renderMask)
          material.material = &ringMaterial;
          material.image = m_ringTexture.get();
          material.hasTextureAlpha = material.image != nullptr && !material.image->IsOpaque();
+         material.pbrMaps = m_renderer->GetPBRTextureSet(m_d, ringMaterial.m_bOpacityActive);
       }
       m_renderer->RenderMesh(renderMask, ring, material);
    }
@@ -652,6 +661,7 @@ void Bumper::Render(const unsigned int renderMask)
          material.material = mat;
          material.image = m_skirtTexture.get();
          material.hasTextureAlpha = material.image != nullptr && !material.image->IsOpaque();
+         material.pbrMaps = m_renderer->GetPBRTextureSet(m_d, mat->m_bOpacityActive);
       }
       m_renderer->RenderMesh(renderMask, socket, material);
    }
@@ -942,6 +952,9 @@ void Bumper::Save(IObjectWriter& writer, const bool saveForUndo)
    writer.WriteString(FID(BAMA), m_d.m_szBaseMaterial);
    writer.WriteString(FID(SKMA), m_d.m_szSkirtMaterial);
    writer.WriteString(FID(RIMA), m_d.m_szRingMaterial);
+   writer.WriteString(FID(NRMA), m_d.m_szNormalMap);
+   writer.WriteString(FID(ORMA), m_d.m_szORMMap);
+   writer.WriteString(FID(EMIS), m_d.m_szEmissionMap);
    writer.WriteString(FID(SURF), m_d.m_szSurface);
    writer.WriteWideString(FID(NAME), MakeWString(m_name));
 
@@ -972,6 +985,9 @@ void Bumper::Load(IObjectReader& reader)
          case FID(RADI): m_d.m_radius = reader.AsFloat(); break;
          case FID(MATR): m_d.m_szCapMaterial = reader.AsString(); break;
          case FID(RIMA): m_d.m_szRingMaterial = reader.AsString(); break;
+         case FID(NRMA): m_d.m_szNormalMap = reader.AsString(); break;
+         case FID(ORMA): m_d.m_szORMMap = reader.AsString(); break;
+         case FID(EMIS): m_d.m_szEmissionMap = reader.AsString(); break;
          case FID(BAMA): m_d.m_szBaseMaterial = reader.AsString(); break;
          case FID(SKMA): m_d.m_szSkirtMaterial = reader.AsString(); break;
          case FID(TMON): m_timerEnabled = reader.AsBool(); break;
