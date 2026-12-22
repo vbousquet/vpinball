@@ -218,7 +218,7 @@ KickerInLight RenderKickerInLight(const bool lightOn, const int msaaSamples)
    Light* const light = Light::COMCreate();
    light->Init(state.pos.x, state.pos.y, false);
    light->SetName("TestLight");
-   light->m_d.m_BulbLight = false;
+   light->m_d.m_type = LightType::Classic;
    light->m_d.m_intensity = 5.f;
    light->m_d.m_falloff = 100.f;
    light->m_d.m_color = light->m_d.m_color2 = RGB(255, 255, 255);

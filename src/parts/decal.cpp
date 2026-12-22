@@ -71,6 +71,9 @@ HRESULT Decal::Init(const float x, const float y, const bool fromMouseClick, con
 
 void Decal::SetDefaults(const bool fromMouseClick)
 {
+   m_d.m_szNormalMap.clear();
+   m_d.m_szORMMap.clear();
+   m_d.m_szEmissionMap.clear();
 #define LinkProp(field, prop) field = fromMouseClick ? g_settingsService.GetAppSettings().GetDefaultPropsDecal_##prop() : Settings::GetDefaultPropsDecal_##prop##_Default()
    LinkProp(m_d.m_width, Width);
    LinkProp(m_d.m_height, Height);
@@ -252,6 +255,9 @@ void Decal::Save(IObjectWriter& writer, const bool saveForUndo)
    writer.WriteFloat(FID(HIGH), m_d.m_height);
    writer.WriteFloat(FID(ROTA), m_d.m_rotation);
    writer.WriteString(FID(IMAG), m_d.m_szImage);
+   writer.WriteString(FID(NRMA), m_d.m_szNormalMap);
+   writer.WriteString(FID(ORMA), m_d.m_szORMMap);
+   writer.WriteString(FID(EMIS), m_d.m_szEmissionMap);
    writer.WriteString(FID(SURF), m_d.m_szSurface);
    writer.WriteWideString(FID(NAME), MakeWString(m_name));
    writer.WriteString(FID(TEXT), m_d.m_text);
@@ -279,6 +285,9 @@ void Decal::Load(IObjectReader& reader)
          case FID(HIGH): m_d.m_height = reader.AsFloat(); break;
          case FID(ROTA): m_d.m_rotation = reader.AsFloat(); break;
          case FID(IMAG): m_d.m_szImage = reader.AsString(); break;
+         case FID(NRMA): m_d.m_szNormalMap = reader.AsString(); break;
+         case FID(ORMA): m_d.m_szORMMap = reader.AsString(); break;
+         case FID(EMIS): m_d.m_szEmissionMap = reader.AsString(); break;
          case FID(SURF): m_d.m_szSurface = reader.AsString(); break;
          case FID(NAME): m_name = MakeString(reader.AsWideString()); break;
          case FID(TEXT): m_d.m_text = reader.AsString(); break;
@@ -572,18 +581,22 @@ void Decal::Render(const unsigned int renderMask)
 
    //!! should just check if material has no opacity enabled, but this is crucial for HV setup performance like-is
    const Material *const mat = m_ptable->GetMaterial(m_d.m_szMaterial);
-   if (!(   (!isDynamicOnly && (m_desktopBackdrop || !mat->m_bOpacityActive)) // Static prerendering
-         || (!isStaticOnly && (!m_desktopBackdrop && mat->m_bOpacityActive)))) // Not prerendered part pass
+   // PBR materials are always dynamic (and not applied to backdrop decals): their shading state can not be frozen in the static accumulation
+   const bool isPBR = m_renderer->m_renderDevice->m_pbrActive && !m_desktopBackdrop && mat->m_type == Material::MaterialType::PBR;
+   if (!((!isDynamicOnly && (m_desktopBackdrop || (!mat->m_bOpacityActive && !isPBR))) // Static prerendering
+          || (!isStaticOnly && ((!m_desktopBackdrop && mat->m_bOpacityActive) || isPBR)))) // Not prerendered part pass
       return;
 
    m_renderer->m_renderDevice->ResetRenderState();
 
    m_renderer->m_renderDevice->m_basicShader->SetMaterial(mat);
+   // Decals always alpha blend: select the premultiplied transparent PBR variant
+   const Shader::PBRTextureSet pbrMaps = isPBR ? m_renderer->GetPBRTextureSet(m_d, true) : Shader::PBRTextureSet();
 
    if (m_d.m_decaltype != DecalImage)
    {
       if (!m_desktopBackdrop)
-         m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_with_texture, *mat, false);
+         m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_with_texture, *mat, false, false, false, false, isPBR ? &pbrMaps : nullptr);
       else
          m_renderer->m_renderDevice->m_basicShader->SetTechnique(ShaderTechnique::bg_decal_with_texture);
       m_renderer->m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_base_color, m_textImg.get());
@@ -595,7 +608,8 @@ void Decal::Render(const unsigned int renderMask)
       if (pin)
       {
          if (!m_desktopBackdrop)
-            m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_with_texture, *mat, pin->m_alphaTestValue >= 0.f && !pin->IsOpaque());
+            m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(
+               ShaderTechnique::basic_with_texture, *mat, pin->m_alphaTestValue >= 0.f && !pin->IsOpaque(), false, false, false, isPBR ? &pbrMaps : nullptr);
          else
             m_renderer->m_renderDevice->m_basicShader->SetTechnique(ShaderTechnique::bg_decal_with_texture);
          // Set texture to mirror, so the alpha state of the texture blends correctly to the outside
@@ -605,7 +619,7 @@ void Decal::Render(const unsigned int renderMask)
       else
       {
          if (!m_desktopBackdrop)
-            m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_without_texture, *mat);
+            m_renderer->m_renderDevice->m_basicShader->SetTechniqueMaterial(ShaderTechnique::basic_without_texture, *mat, false, false, false, false, isPBR ? &pbrMaps : nullptr);
          else
             m_renderer->m_renderDevice->m_basicShader->SetTechnique(ShaderTechnique::bg_decal_without_texture);
       }
