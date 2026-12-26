@@ -1382,6 +1382,9 @@
     <None Include="$(SolutionDir)/../../src/shaders/bgfx/bake_direct.sh">
       <FileType>Document</FileType>
     </None>
+    <None Include="$(SolutionDir)/../../src/shaders/bgfx/bake_ray.sh">
+      <FileType>Document</FileType>
+    </None>
     <None Include="$(SolutionDir)/../../src/shaders/bgfx/ball_shadows.sh">
       <FileType>Document</FileType>
     </None>
@@ -1389,6 +1392,15 @@
       <FileType>Document</FileType>
     </None>
     <None Include="$(SolutionDir)/../../src/shaders/bgfx/common.sh">
+      <FileType>Document</FileType>
+    </None>
+    <None Include="$(SolutionDir)/../../src/shaders/bgfx/cs_bake_ao.sc">
+      <FileType>Document</FileType>
+    </None>
+    <None Include="$(SolutionDir)/../../src/shaders/bgfx/cs_bake_direct.sc">
+      <FileType>Document</FileType>
+    </None>
+    <None Include="$(SolutionDir)/../../src/shaders/bgfx/cs_bake_finalize.sc">
       <FileType>Document</FileType>
     </None>
     <None Include="$(SolutionDir)/../../src/shaders/bgfx/fs_ball.sc">

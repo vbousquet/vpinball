@@ -12,6 +12,7 @@ namespace
 {
 
 constexpr bgfx::ViewId kBakeViewId = 0; // views 0/1 are reserved for non-rendered compute work
+constexpr uint32_t kDirectRowsPerChunk = 16;
 
 void FailState(const std::shared_ptr<BakeGpuBake::State> &state, const string &error)
 {
@@ -46,8 +47,12 @@ void DestroyHandles(BakeGpuBake::State &state)
       bgfx::destroy(state.buNodes);
    if (bgfx::isValid(state.buParts))
       bgfx::destroy(state.buParts);
-   if (bgfx::isValid(state.buAlphaRects))
-      bgfx::destroy(state.buAlphaRects);
+   if (bgfx::isValid(state.buTextureRects))
+      bgfx::destroy(state.buTextureRects);
+   if (bgfx::isValid(state.buMaterials))
+      bgfx::destroy(state.buMaterials);
+   if (bgfx::isValid(state.buLights))
+      bgfx::destroy(state.buLights);
    if (bgfx::isValid(state.texAccum))
       bgfx::destroy(state.texAccum);
    if (bgfx::isValid(state.texAlpha))
@@ -56,20 +61,41 @@ void DestroyHandles(BakeGpuBake::State &state)
       bgfx::destroy(state.texOutput);
    if (bgfx::isValid(state.texReadback))
       bgfx::destroy(state.texReadback);
+   if (bgfx::isValid(state.texDirectIndices))
+      bgfx::destroy(state.texDirectIndices);
+   if (bgfx::isValid(state.texDirectVisibility))
+      bgfx::destroy(state.texDirectVisibility);
+   if (bgfx::isValid(state.texDirectStats))
+      bgfx::destroy(state.texDirectStats);
+   if (bgfx::isValid(state.texDirectIndicesReadback))
+      bgfx::destroy(state.texDirectIndicesReadback);
+   if (bgfx::isValid(state.texDirectVisibilityReadback))
+      bgfx::destroy(state.texDirectVisibilityReadback);
+   if (bgfx::isValid(state.texDirectStatsReadback))
+      bgfx::destroy(state.texDirectStatsReadback);
    if (bgfx::isValid(state.aoProgram))
       bgfx::destroy(state.aoProgram);
    if (bgfx::isValid(state.finalizeProgram))
       bgfx::destroy(state.finalizeProgram);
+   if (bgfx::isValid(state.directProgram))
+      bgfx::destroy(state.directProgram);
    if (bgfx::isValid(state.uBakeParams0))
       bgfx::destroy(state.uBakeParams0);
    if (bgfx::isValid(state.uBakeParams1))
       bgfx::destroy(state.uBakeParams1);
    if (bgfx::isValid(state.uFinalizeParams))
       bgfx::destroy(state.uFinalizeParams);
-   state.buTexels = state.buVertices = state.buTriangles = state.buTriIndices = state.buNodes = state.buParts = state.buAlphaRects = BGFX_INVALID_HANDLE;
+   if (bgfx::isValid(state.uDirectParams0))
+      bgfx::destroy(state.uDirectParams0);
+   if (bgfx::isValid(state.uDirectParams1))
+      bgfx::destroy(state.uDirectParams1);
+   state.buTexels = state.buVertices = state.buTriangles = state.buTriIndices = state.buNodes = state.buParts = state.buTextureRects = state.buMaterials = state.buLights
+      = BGFX_INVALID_HANDLE;
    state.texAccum = state.texAlpha = state.texOutput = state.texReadback = BGFX_INVALID_HANDLE;
-   state.aoProgram = state.finalizeProgram = BGFX_INVALID_HANDLE;
-   state.uBakeParams0 = state.uBakeParams1 = state.uFinalizeParams = BGFX_INVALID_HANDLE;
+   state.texDirectIndices = state.texDirectVisibility = state.texDirectStats = BGFX_INVALID_HANDLE;
+   state.texDirectIndicesReadback = state.texDirectVisibilityReadback = state.texDirectStatsReadback = BGFX_INVALID_HANDLE;
+   state.aoProgram = state.finalizeProgram = state.directProgram = BGFX_INVALID_HANDLE;
+   state.uBakeParams0 = state.uBakeParams1 = state.uFinalizeParams = state.uDirectParams0 = state.uDirectParams1 = BGFX_INVALID_HANDLE;
    state.cleanupDone.store(true, std::memory_order_release);
 }
 
@@ -81,13 +107,16 @@ void BindSceneBuffers(BakeGpuBake::State &state)
    bgfx::setBuffer(3, state.buTriIndices, bgfx::Access::Read);
    bgfx::setBuffer(4, state.buNodes, bgfx::Access::Read);
    bgfx::setBuffer(5, state.buParts, bgfx::Access::Read);
-   bgfx::setBuffer(6, state.buAlphaRects, bgfx::Access::Read);
+   bgfx::setBuffer(6, state.buTextureRects, bgfx::Access::Read);
+   bgfx::setBuffer(7, state.buMaterials, bgfx::Access::Read);
+   bgfx::setBuffer(8, state.buLights, bgfx::Access::Read);
 }
 
-// Chained per-frame execution: dispatch one sample chunk, then post the follow-up job which
-// runs on the next submitted frame. Once all chunks are dispatched, finalize + readback, then
-// watch the frame counter until the readback data is guaranteed available.
+// Chained per-frame execution: dispatch environment sample chunks, finalize and read back the
+// environment atlas, then dispatch direct-light rows and read back their three atlases. Jobs
+// run on successive submitted frames, spreading GPU cost and making cancellation responsive.
 void PostChunkJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state);
+void PostDirectChunkJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state);
 
 void PostReadbackWatchJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state)
 {
@@ -96,13 +125,85 @@ void PostReadbackWatchJob(RenderDevice *renderDevice, const std::shared_ptr<Bake
       BakeGpuBake::Cleanup(renderDevice, state);
       return;
    }
-   if (state->readbackIssued && renderDevice->GetLastPresentFrameIdx() >= state->readbackFrame)
-   {
+
+   const uint32_t frame = renderDevice->GetLastPresentFrameIdx();
+   const bool environmentReady = state->readbackIssued && frame >= state->readbackFrame;
+   const bool directNeeded = state->directLightCount != 0;
+   const bool directReady = !directNeeded || (state->directReadbackIssued && frame >= state->directReadbackFrame);
+   if (environmentReady)
       state->readbackReady.store(true, std::memory_order_release);
+   if (directReady)
+      state->directReadbackReady.store(true, std::memory_order_release);
+   if (environmentReady && directReady)
+   {
       BakeGpuBake::Cleanup(renderDevice, state);
       return;
    }
    renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { PostReadbackWatchJob(renderDevice, state); });
+}
+
+void PostDirectFinalizeJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state)
+{
+   if ((state->cancel && state->cancel->load(std::memory_order_acquire)) || state->failed.load(std::memory_order_acquire))
+   {
+      BakeGpuBake::Cleanup(renderDevice, state);
+      return;
+   }
+
+   // Blits are encoded on a separate view: within one view BGFX orders all blits before compute
+   // dispatches, which would capture the outputs before they are written.
+   bgfx::TextureRegion srcIndices;
+   srcIndices.init(state->texDirectIndices);
+   bgfx::TextureRegion dstIndices;
+   dstIndices.init(state->texDirectIndicesReadback);
+   bgfx::TextureRegion srcVisibility;
+   srcVisibility.init(state->texDirectVisibility);
+   bgfx::TextureRegion dstVisibility;
+   dstVisibility.init(state->texDirectVisibilityReadback);
+   bgfx::TextureRegion srcStats;
+   srcStats.init(state->texDirectStats);
+   bgfx::TextureRegion dstStats;
+   dstStats.init(state->texDirectStatsReadback);
+   bgfx::touch(kBakeViewId + 1);
+   bgfx::blit(kBakeViewId + 1, dstIndices, srcIndices);
+   bgfx::blit(kBakeViewId + 1, dstVisibility, srcVisibility);
+   bgfx::blit(kBakeViewId + 1, dstStats, srcStats);
+   const uint32_t indicesFrame = bgfx::read(dstIndices, state->directIndicesReadbackData.data());
+   const uint32_t visibilityFrame = bgfx::read(dstVisibility, state->directVisibilityReadbackData.data());
+   const uint32_t statsFrame = bgfx::read(dstStats, state->directStatsReadbackData.data());
+   state->directReadbackFrame = max(indicesFrame, max(visibilityFrame, statsFrame));
+   state->directReadbackIssued = true;
+   renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { PostReadbackWatchJob(renderDevice, state); });
+}
+
+void PostDirectChunkJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state)
+{
+   if ((state->cancel && state->cancel->load(std::memory_order_acquire)) || state->failed.load(std::memory_order_acquire))
+   {
+      BakeGpuBake::Cleanup(renderDevice, state);
+      return;
+   }
+   const uint32_t firstRow = state->directRowsDispatched.load(std::memory_order_relaxed);
+   if (firstRow >= state->height)
+   {
+      PostDirectFinalizeJob(renderDevice, state);
+      return;
+   }
+
+   const uint32_t rowCount = min(kDirectRowsPerChunk, state->height - firstRow);
+   const float params0[4] = { static_cast<float>(state->width), static_cast<float>(state->height), static_cast<float>(firstRow), static_cast<float>(rowCount) };
+   const float params1[4] = { state->surfaceBias, static_cast<float>(state->directLightCount), 0.f, 0.f };
+   bgfx::setUniform(state->uDirectParams0, params0);
+   bgfx::setUniform(state->uDirectParams1, params1);
+   BindSceneBuffers(*state);
+   bgfx::setImage(9, state->texAlpha, 0, bgfx::Access::Read, bgfx::TextureFormat::RGBA8);
+   bgfx::setImage(11, state->texDirectIndices, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
+   bgfx::setImage(12, state->texDirectVisibility, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
+   bgfx::setImage(13, state->texDirectStats, 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA8);
+   bgfx::dispatch(kBakeViewId, state->directProgram, (state->width + 7) / 8, (rowCount + 7) / 8);
+   state->directRowsDispatched.store(firstRow + rowCount, std::memory_order_release);
+
+   renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { PostDirectChunkJob(renderDevice, state); });
 }
 
 void PostFinalizeJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state)
@@ -113,8 +214,8 @@ void PostFinalizeJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBa
       return;
    }
 
-   // Encode the accumulated data into RGBA8, blit to the readback texture and queue the read.
-   // Submission order guarantees all chunk dispatches complete before this executes.
+   // Encode the accumulated environment data into RGBA8, blit to the readback texture and queue
+   // the read. Submission order guarantees all chunk dispatches complete before this executes.
    const float params[4] = { static_cast<float>(state->width), static_cast<float>(state->height), static_cast<float>(state->totalSamples), 0.f };
    bgfx::setUniform(state->uFinalizeParams, params);
    bgfx::setBuffer(0, state->buTexels, bgfx::Access::Read);
@@ -132,7 +233,11 @@ void PostFinalizeJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBa
    bgfx::blit(kBakeViewId + 1, dst, src);
    state->readbackFrame = bgfx::read(dst, state->readbackData.data());
    state->readbackIssued = true;
-   renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { PostReadbackWatchJob(renderDevice, state); });
+
+   if (state->directLightCount != 0)
+      PostDirectChunkJob(renderDevice, state);
+   else
+      renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { PostReadbackWatchJob(renderDevice, state); });
 }
 
 void PostChunkJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake::State> &state)
@@ -155,8 +260,8 @@ void PostChunkJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGpuBake:
    bgfx::setUniform(state->uBakeParams0, params0);
    bgfx::setUniform(state->uBakeParams1, params1);
    BindSceneBuffers(*state);
-   bgfx::setImage(8, state->texAccum, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::RGBA32F);
-   bgfx::setImage(7, state->texAlpha, 0, bgfx::Access::Read, bgfx::TextureFormat::RGBA8);
+   bgfx::setImage(9, state->texAlpha, 0, bgfx::Access::Read, bgfx::TextureFormat::RGBA8);
+   bgfx::setImage(10, state->texAccum, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::RGBA32F);
    bgfx::dispatch(kBakeViewId, state->aoProgram, (state->width + 7) / 8, (state->height + 7) / 8);
    state->chunksDispatched.store(chunk + 1, std::memory_order_release);
 
@@ -173,12 +278,16 @@ void CreateResourcesJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGp
 
    static const bgfx::EmbeddedShader aoShaders[] = { BGFX_EMBEDDED_SHADER(cs_bake_ao), BGFX_EMBEDDED_SHADER_END() };
    static const bgfx::EmbeddedShader finalizeShaders[] = { BGFX_EMBEDDED_SHADER(cs_bake_finalize), BGFX_EMBEDDED_SHADER_END() };
+   static const bgfx::EmbeddedShader directShaders[] = { BGFX_EMBEDDED_SHADER(cs_bake_direct), BGFX_EMBEDDED_SHADER_END() };
    const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
    state->aoProgram = bgfx::createProgram(bgfx::createEmbeddedShader(aoShaders, renderer, "cs_bake_ao"), true);
    state->finalizeProgram = bgfx::createProgram(bgfx::createEmbeddedShader(finalizeShaders, renderer, "cs_bake_finalize"), true);
+   state->directProgram = bgfx::createProgram(bgfx::createEmbeddedShader(directShaders, renderer, "cs_bake_direct"), true);
    state->uBakeParams0 = bgfx::createUniform("u_bakeParams0", bgfx::UniformType::Vec4);
    state->uBakeParams1 = bgfx::createUniform("u_bakeParams1", bgfx::UniformType::Vec4);
    state->uFinalizeParams = bgfx::createUniform("u_finalizeParams", bgfx::UniformType::Vec4);
+   state->uDirectParams0 = bgfx::createUniform("u_directParams0", bgfx::UniformType::Vec4);
+   state->uDirectParams1 = bgfx::createUniform("u_directParams1", bgfx::UniformType::Vec4);
 
    BakeGpuSceneData &scene = state->scene;
    state->buTexels = CreateDataBuffer(scene.texels, "BakeAO.Texels");
@@ -187,32 +296,60 @@ void CreateResourcesJob(RenderDevice *renderDevice, const std::shared_ptr<BakeGp
    state->buTriIndices = CreateDataBuffer(scene.triIndices, "BakeAO.TriIndices");
    state->buNodes = CreateDataBuffer(scene.nodes, "BakeAO.Nodes");
    state->buParts = CreateDataBuffer(scene.parts, "BakeAO.Parts");
-   state->buAlphaRects = CreateDataBuffer(scene.alphaRects, "BakeAO.AlphaRects");
+   state->buTextureRects = CreateDataBuffer(scene.textureRects, "BakeAO.TextureRects");
+   state->buMaterials = CreateDataBuffer(scene.materials, "BakeAO.Materials");
+   state->buLights = CreateDataBuffer(scene.lights, "BakeAO.Lights");
 
    state->texAccum = bgfx::createTexture2D(static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_COMPUTE_WRITE);
    bgfx::setName(state->texAccum, "BakeAO.Accum");
-   state->texAlpha = bgfx::createTexture2D(static_cast<uint16_t>(scene.alphaAtlasWidth), static_cast<uint16_t>(scene.alphaAtlasHeight), false, 1, bgfx::TextureFormat::RGBA8,
-      BGFX_TEXTURE_COMPUTE_WRITE, bgfx::copy(scene.alphaAtlas.data(), static_cast<uint32_t>(scene.alphaAtlas.size())));
-   bgfx::setName(state->texAlpha, "BakeAO.Alpha");
+   state->texAlpha = bgfx::createTexture2D(static_cast<uint16_t>(scene.textureAtlasWidth), static_cast<uint16_t>(scene.textureAtlasHeight), false, 1, bgfx::TextureFormat::RGBA8,
+      BGFX_TEXTURE_COMPUTE_WRITE, bgfx::copy(scene.textureAtlas.data(), static_cast<uint32_t>(scene.textureAtlas.size())));
+   bgfx::setName(state->texAlpha, "BakeAO.Textures");
    state->texOutput = bgfx::createTexture2D(static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE);
    bgfx::setName(state->texOutput, "BakeAO.Output");
    state->texReadback = bgfx::createTexture2D(
       static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
    bgfx::setName(state->texReadback, "BakeAO.Readback");
 
-   const bool valid = bgfx::isValid(state->aoProgram) && bgfx::isValid(state->finalizeProgram) && bgfx::isValid(state->buTexels) && bgfx::isValid(state->buVertices)
-      && bgfx::isValid(state->buTriangles) && bgfx::isValid(state->buTriIndices) && bgfx::isValid(state->buNodes) && bgfx::isValid(state->buParts) && bgfx::isValid(state->buAlphaRects)
-      && bgfx::isValid(state->texAccum) && bgfx::isValid(state->texAlpha) && bgfx::isValid(state->texOutput) && bgfx::isValid(state->texReadback);
-   if (!valid)
+   if (state->directLightCount != 0)
+   {
+      state->texDirectIndices
+         = bgfx::createTexture2D(static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE);
+      bgfx::setName(state->texDirectIndices, "BakeAO.DirectIndices");
+      state->texDirectVisibility
+         = bgfx::createTexture2D(static_cast<uint16_t>(state->width * 2), static_cast<uint16_t>(state->height * 2), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE);
+      bgfx::setName(state->texDirectVisibility, "BakeAO.DirectVisibility");
+      state->texDirectStats
+         = bgfx::createTexture2D(static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE);
+      bgfx::setName(state->texDirectStats, "BakeAO.DirectStats");
+      state->texDirectIndicesReadback = bgfx::createTexture2D(
+         static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+      bgfx::setName(state->texDirectIndicesReadback, "BakeAO.DirectIndicesReadback");
+      state->texDirectVisibilityReadback = bgfx::createTexture2D(
+         static_cast<uint16_t>(state->width * 2), static_cast<uint16_t>(state->height * 2), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+      bgfx::setName(state->texDirectVisibilityReadback, "BakeAO.DirectVisibilityReadback");
+      state->texDirectStatsReadback = bgfx::createTexture2D(
+         static_cast<uint16_t>(state->width), static_cast<uint16_t>(state->height), false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+      bgfx::setName(state->texDirectStatsReadback, "BakeAO.DirectStatsReadback");
+   }
+
+   const bool validBase = bgfx::isValid(state->aoProgram) && bgfx::isValid(state->finalizeProgram) && bgfx::isValid(state->directProgram) && bgfx::isValid(state->buTexels)
+      && bgfx::isValid(state->buVertices) && bgfx::isValid(state->buTriangles) && bgfx::isValid(state->buTriIndices) && bgfx::isValid(state->buNodes) && bgfx::isValid(state->buParts)
+      && bgfx::isValid(state->buTextureRects) && bgfx::isValid(state->buMaterials) && bgfx::isValid(state->buLights) && bgfx::isValid(state->texAccum) && bgfx::isValid(state->texAlpha)
+      && bgfx::isValid(state->texOutput) && bgfx::isValid(state->texReadback);
+   const bool validDirect = state->directLightCount == 0
+      || (bgfx::isValid(state->texDirectIndices) && bgfx::isValid(state->texDirectVisibility) && bgfx::isValid(state->texDirectStats) && bgfx::isValid(state->texDirectIndicesReadback)
+         && bgfx::isValid(state->texDirectVisibilityReadback) && bgfx::isValid(state->texDirectStatsReadback));
+   if (!validBase || !validDirect)
    {
       FailState(state, "Failed to create the GPU bake resources"s);
       BakeGpuBake::Cleanup(renderDevice, state);
       return;
    }
 
-   // The alpha atlas pixels are now owned by the GPU copy: release the CPU-side scene data
-   scene.alphaAtlas.clear();
-   scene.alphaAtlas.shrink_to_fit();
+   // The texture atlas pixels are now owned by the GPU copy: release the CPU-side scene data
+   scene.textureAtlas.clear();
+   scene.textureAtlas.shrink_to_fit();
 
    state->resourcesReady.store(true, std::memory_order_release);
    PostChunkJob(renderDevice, state);
@@ -225,6 +362,8 @@ bool BakeGpuBake::IsSupported()
    const bgfx::Caps *caps = bgfx::getCaps();
    if ((caps->supported & BGFX_CAPS_COMPUTE) == 0)
       return false;
+   if (caps->limits.maxComputeBindings <= 13) // scene buffers plus the direct-light output images
+      return false;
    if ((caps->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE) == 0)
       return false;
    if ((caps->formats[bgfx::TextureFormat::RGBA8] & BGFX_CAPS_FORMAT_TEXTURE_IMAGE_WRITE) == 0)
@@ -234,7 +373,16 @@ bool BakeGpuBake::IsSupported()
 
 void BakeGpuBake::Start(RenderDevice *renderDevice, const std::shared_ptr<State> &state)
 {
-   state->readbackData.resize(static_cast<size_t>(state->width) * state->height * 4);
+   const size_t pixelCount = static_cast<size_t>(state->width) * state->height;
+   state->readbackData.resize(pixelCount * 4);
+   if (state->directLightCount != 0)
+   {
+      state->directIndicesReadbackData.resize(pixelCount * 4);
+      state->directVisibilityReadbackData.resize(pixelCount * 16);
+      state->directStatsReadbackData.resize(pixelCount * 4);
+   }
+   else
+      state->directReadbackReady.store(true, std::memory_order_release);
    state->readbackBottomUp = bgfx::getCaps()->originBottomLeft;
    renderDevice->EnqueueRenderThreadJob([renderDevice, state]() { CreateResourcesJob(renderDevice, state); });
 }

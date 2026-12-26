@@ -36,6 +36,8 @@ void CaptureBakedRender(
       int finalInspectionLightNames = 0;
       bool finalAssignmentPreviewReady = false;
       int finalMatchedBakeLights = 0;
+      uint64_t finalDirectLightRays = 0;
+      uint64_t finalBakedLightTexels = 0;
       int lastLoggedState = -1;
       int engine = 0;
       unsigned int waitFrames = 0;
@@ -72,6 +74,8 @@ void CaptureBakedRender(
          state->finalBakedLightCount = static_cast<int>(status.bakedLightCount);
          state->finalInspectionLightNames = static_cast<int>(status.bakedLightNames->size());
          state->finalAssignmentPreviewReady = bakeRuntime->GetLightAssignmentSampler() != nullptr;
+         state->finalDirectLightRays = status.directLightRays;
+         state->finalBakedLightTexels = status.bakedLightTexels;
          for (IEditable *part : g_pplayer->m_ptable->GetParts())
          {
             if (part->GetItemType() != eItemLight)
@@ -135,6 +139,8 @@ void CaptureBakedRender(
    CHECK(state.finalInspectionLightNames == state.finalBakedLightCount);
    CHECK(state.finalAssignmentPreviewReady);
    CHECK(state.finalMatchedBakeLights > 0);
+   CHECK(state.finalDirectLightRays > 0);
+   CHECK(state.finalBakedLightTexels > 0);
 }
 
 // The direct-light overlay blends grayscale visibility against a dark-blue outside-influence

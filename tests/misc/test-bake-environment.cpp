@@ -1050,6 +1050,17 @@ TEST_CASE("Bake GPU scene packing preserves traversal and attributes")
    AppendHorizontalFloor(scene, 0.f);
    AppendVerticalWall(scene, 20.f);
    AppendCard(scene, 40.f, 0.5f, true, "TranslucentCard");
+   BakeScene::LightEntry light;
+   light.posX = 10.f;
+   light.posY = 20.f;
+   light.posZ = 30.f;
+   light.colorR = 1.f;
+   light.colorG = 0.5f;
+   light.colorB = 0.25f;
+   light.intensity = 2.5f;
+   light.falloff = 120.f;
+   light.emitterRadius = 4.f;
+   scene.lights.push_back(light);
    BakeBvh bvh(scene.vertices, scene.indices);
 
    BakeReceiverSurface surface;
@@ -1064,7 +1075,7 @@ TEST_CASE("Bake GPU scene packing preserves traversal and attributes")
    CHECK(data.nodes.size() == bvh.GetNodeCount() * 8);
    CHECK(data.triangles.size() == (scene.indices.size() / 3) * 4);
    CHECK(data.vertices.size() == scene.vertices.size() * 8);
-   CHECK(data.parts.size() == scene.parts.size() * 4);
+   CHECK(data.parts.size() == scene.parts.size() * 8);
 
    SUBCASE("packed traversal matches the source BVH on random rays")
    {
@@ -1100,14 +1111,29 @@ TEST_CASE("Bake GPU scene packing preserves traversal and attributes")
       CHECK(mismatchCount == 0);
    }
 
+   SUBCASE("light records match extraction data")
+   {
+      REQUIRE(data.lights.size() == 8);
+      CHECK(data.lightCount == 1);
+      CHECK(data.lights[0] == doctest::Approx(10.f));
+      CHECK(data.lights[1] == doctest::Approx(20.f));
+      CHECK(data.lights[2] == doctest::Approx(30.f));
+      CHECK(data.lights[3] == doctest::Approx(4.f));
+      const float luminance = 1.f * 0.2126f + 0.5f * 0.7152f + 0.25f * 0.0722f;
+      CHECK(data.lights[4] == doctest::Approx(2.5f * luminance));
+      CHECK(data.lights[5] == doctest::Approx(120.f));
+   }
+
    SUBCASE("part attributes match extraction data")
    {
       // Card is the third span: translucent material, occluder, no alpha texture
-      const float opacity = data.parts[2 * 4 + 0];
-      const float rectIndex = data.parts[2 * 4 + 2];
-      const float occluder = data.parts[2 * 4 + 3];
+      const float opacity = data.parts[2 * 8 + 0];
+      const float rectIndex = data.parts[2 * 8 + 2];
+      const float occluder = data.parts[2 * 8 + 3];
+      const float materialIndex = data.parts[2 * 8 + 4];
       CHECK(opacity == doctest::Approx(0.5f));
       CHECK(rectIndex == doctest::Approx(-1.f));
       CHECK(occluder == doctest::Approx(1.f));
+      CHECK(materialIndex == doctest::Approx(static_cast<float>(scene.parts[2].materialIndex)));
    }
 }

@@ -165,6 +165,7 @@ struct BakeRuntime::BakeWork
 #if defined(ENABLE_BGFX)
    std::shared_ptr<BakeGpuBake::State> gpuState;
    std::atomic<bool> gpuFinishQueued { false };
+   std::atomic<bool> gpuDirectFinishQueued { false };
    std::atomic<bool> gpuFallbackStarted { false };
 #endif
 };
@@ -377,6 +378,66 @@ void FinishGpuBake(std::shared_ptr<BakeRuntime::BakeWork> work)
    PostprocessBakeData(work, raw);
    work->receiverTexels.store(work->prepared->receiverTexelCount, std::memory_order_relaxed);
    work->emittedRays.store(work->prepared->receiverTexelCount * 64, std::memory_order_relaxed); // nominal sample count per texel
+   vector<uint8_t>().swap(work->gpuState->readbackData);
+}
+
+void FinishGpuDirectBake(std::shared_ptr<BakeRuntime::BakeWork> work)
+{
+   // Decode the three GPU output atlases back into the CPU engine's packed direct-light layout,
+   // then use the exact same geometry-aware denoising and dilation post-process.
+   const BakeGpuBake::State &gpu = *work->gpuState;
+   const BakeReceiverSurface &surface = work->prepared->surface;
+   const uint32_t width = surface.width;
+   const uint32_t height = surface.height;
+   const size_t rowBytes = static_cast<size_t>(width) * 4;
+   for (uint32_t y = 0; y < height; y++)
+   {
+      const uint32_t srcY = gpu.readbackBottomUp ? height - 1 - y : y;
+      memcpy(&work->directLightIndices[static_cast<size_t>(y) * rowBytes], &gpu.directIndicesReadbackData[static_cast<size_t>(srcY) * rowBytes], rowBytes);
+   }
+
+   const uint32_t packedWidth = width * 2;
+   const uint32_t packedHeight = height * 2;
+   for (uint32_t y = 0; y < height; y++)
+      for (uint32_t x = 0; x < width; x++)
+         for (uint32_t slot = 0; slot < BakeDirectLighting::kSlotCount; slot++)
+         {
+            const uint32_t tx = x * 2 + (slot & 1u);
+            const uint32_t ty = y * 2 + (slot >> 1);
+            const uint32_t srcY = gpu.readbackBottomUp ? packedHeight - 1 - ty : ty;
+            const size_t srcPixel = (static_cast<size_t>(srcY) * packedWidth + tx) * BakeDirectLighting::kVisibilityBytesPerSlot;
+            for (uint32_t channel = 0; channel < BakeDirectLighting::kChannelCount; channel++)
+               work->directLightVisibility[BakeDirectLighting::PackedVisibilityOffset(x, y, width, slot, channel)] = gpu.directVisibilityReadbackData[srcPixel + channel];
+         }
+
+   uint64_t rays = 0;
+   uint64_t bakedTexels = 0;
+   uint64_t truncatedTexels = 0;
+   for (uint32_t y = 0; y < height; y++)
+      for (uint32_t x = 0; x < width; x++)
+      {
+         const size_t pixel = static_cast<size_t>(y) * width + x;
+         if (surface.coverage[pixel] == 0)
+            continue;
+         const uint32_t srcY = gpu.readbackBottomUp ? height - 1 - y : y;
+         const size_t statsPixel = (static_cast<size_t>(srcY) * width + x) * 4;
+         const uint32_t evaluated = gpu.directStatsReadbackData[statsPixel + 1];
+         const uint32_t influencing = gpu.directStatsReadbackData[statsPixel + 2];
+         rays += gpu.directStatsReadbackData[statsPixel + 0];
+         if (work->directLightIndices[pixel * 4] != 0)
+            bakedTexels++;
+         if (influencing > evaluated)
+            truncatedTexels++;
+      }
+   work->directLightRays.store(rays, std::memory_order_relaxed);
+   work->bakedLightTexels.store(bakedTexels, std::memory_order_relaxed);
+   work->truncatedLightTexels.store(truncatedTexels, std::memory_order_relaxed);
+
+   BakeDirectLighting::PostprocessLightData(work->directLightIndices, work->directLightVisibility, surface);
+   vector<uint8_t>().swap(work->gpuState->directIndicesReadbackData);
+   vector<uint8_t>().swap(work->gpuState->directVisibilityReadbackData);
+   vector<uint8_t>().swap(work->gpuState->directStatsReadbackData);
+   work->directDone.store(true, std::memory_order_release);
 }
 #endif
 
@@ -767,8 +828,8 @@ void BakeRuntime::StartBake()
       work->gpuState->samplesPerChunk = kSamplesPerChunk;
       work->gpuState->surfaceBias = kSurfaceBias;
       work->gpuState->maxDistance = kMaxRayDistance;
+      work->gpuState->directLightCount = static_cast<uint32_t>(m_prepared->scene->lights.size());
       work->gpuState->cancel = cancel;
-      EnqueueCpuDirectBakeTasks(m_pool.get(), work, cancel, height);
       BakeGpuBake::Start(m_renderDevice, work->gpuState);
       PLOGI << "Bake environment data: using the GPU compute engine";
       return;
@@ -922,6 +983,7 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
             PLOGW << "GPU bake failed (" << gpu.error << "): restarting on the CPU engine";
             BakeGpuBake::Cleanup(m_renderDevice, m_work->gpuState);
             EnqueueCpuBakeTasks(m_pool.get(), m_work, m_cancel, m_prepared->uv.height);
+            EnqueueCpuDirectBakeTasks(m_pool.get(), m_work, m_cancel, m_prepared->uv.height);
          }
          else if (gpu.readbackReady.load(std::memory_order_acquire) && !m_work->gpuFinishQueued.exchange(true, std::memory_order_acq_rel))
          {
@@ -945,10 +1007,34 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
                   }
                });
          }
+         if (gpu.directReadbackReady.load(std::memory_order_acquire) && gpu.directLightCount != 0 && !m_work->gpuDirectFinishQueued.exchange(true, std::memory_order_acq_rel))
+         {
+            // Decode and post-process the direct-light atlases on a worker thread as well
+            std::shared_ptr<BakeWork> work = m_work;
+            std::shared_ptr<std::atomic<bool>> cancel = m_cancel;
+            m_pool->enqueue(
+               [work, cancel]() mutable
+               {
+                  try
+                  {
+                     FinishGpuDirectBake(work);
+                  }
+                  catch (const std::exception &e)
+                  {
+                     FailBake(work, cancel, e.what());
+                  }
+                  catch (...)
+                  {
+                     FailBake(work, cancel, "GPU direct-light bake finalization failed"s);
+                  }
+               });
+         }
          const std::lock_guard lock(m_statusMutex);
-         const uint32_t totalChunks = kSampleChunks + 2; // dispatches + finalize + readback, coarse
-         const float chunkProgress = static_cast<float>(gpu.chunksDispatched.load(std::memory_order_relaxed)) / static_cast<float>(totalChunks);
-         m_status.progress = gpu.readbackReady.load(std::memory_order_relaxed) ? 0.99f : chunkProgress;
+         const float environmentProgress = clamp(static_cast<float>(gpu.chunksDispatched.load(std::memory_order_relaxed)) / static_cast<float>(kSampleChunks), 0.f, 1.f);
+         const float directProgress
+            = gpu.directLightCount == 0 ? 1.f : clamp(static_cast<float>(gpu.directRowsDispatched.load(std::memory_order_relaxed)) / static_cast<float>(max(1u, gpu.height)), 0.f, 1.f);
+         m_status.progress
+            = gpu.readbackReady.load(std::memory_order_relaxed) && gpu.directReadbackReady.load(std::memory_order_relaxed) ? 0.99f : 0.5f * (environmentProgress + directProgress);
          m_status.bakeSeconds = SecondsSince(m_bakeStart);
       }
 #endif

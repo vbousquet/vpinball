@@ -53,6 +53,7 @@ set(SHADER_DEPS
    "${SRC_DIR}/common.sh"
    "${SRC_DIR}/material.sh"
    "${SRC_DIR}/bake_direct.sh"
+   "${SRC_DIR}/bake_ray.sh"
    "${SRC_DIR}/ball_shadows.sh"
    "${SRC_DIR}/SMAA.sh"
    "${SRC_DIR}/SMAA.hlsl"
@@ -89,7 +90,7 @@ function(process_shader group source name type)
          # The legacy FXC compiler (dxbc/SM5.0 backend) crashes with any -O level on the bake
          # compute kernels (deeply inlined nested loop control flow). DXIL/DXC, SPIRV, GLSL,
          # ESSL, Metal and WGSL all compile them fine, so only the dxbc flags are adjusted.
-         if(backend STREQUAL "dxbc" AND (source STREQUAL "cs_bake_ao.sc" OR source STREQUAL "cs_bake_finalize.sc"))
+         if(backend STREQUAL "dxbc" AND (source STREQUAL "cs_bake_ao.sc" OR source STREQUAL "cs_bake_finalize.sc" OR source STREQUAL "cs_bake_direct.sc"))
             list(REMOVE_ITEM cmdline -O 3)
          endif()
          if(DBGSHADER)
@@ -463,6 +464,7 @@ function(group_bakeao)
    begin_group(bakeao "Bake environment AO compute Shaders")
    process_shader(bakeao "cs_bake_ao.sc" "cs_bake_ao_" "compute")
    process_shader(bakeao "cs_bake_finalize.sc" "cs_bake_finalize_" "compute")
+   process_shader(bakeao "cs_bake_direct.sc" "cs_bake_direct_" "compute")
    end_group(bakeao)
 endfunction()
 
