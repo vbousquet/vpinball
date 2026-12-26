@@ -131,7 +131,8 @@ void RendererInspectionModal::Render()
                   }
                   ImGui::EndCombo();
                }
-               ImGui::TextWrapped("Color shows the same light-aware filtered spectral visibility used for shading; dark blue is outside the light's baked influence.");
+               ImGui::TextWrapped("Color shows the same light-aware filtered spectral visibility used for shading; dark blue has no occlusion record (outside the light's influence, "
+                                  "fully unoccluded, or outside the bake budget).");
             }
          }
 

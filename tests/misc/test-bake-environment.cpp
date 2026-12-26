@@ -310,16 +310,18 @@ TEST_CASE("Bake environment visibility kernel")
 
 TEST_CASE("Bake direct light visibility kernel")
 {
-   SUBCASE("an open point light is fully visible")
+   SUBCASE("an open point light is fully visible but not baked")
    {
       BakeScene scene = MakeGroundScene();
       scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
       BakeBvh bvh(scene.vertices, scene.indices);
       const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
-      REQUIRE(result.lightIds[0] == 1);
-      CHECK(result.visibility[0] > 250);
+      CHECK(result.lightIds[0] == 0);
       CHECK(result.rays == 1);
       CHECK(result.influencingLightCount == 1);
+      CHECK(result.evaluatedLightCount == 1);
+      CHECK(result.unevaluatedLightCount == 0);
+      CHECK(result.unoccludedLightCount == 1);
    }
 
    SUBCASE("opaque and translucent blockers attenuate a point light in order")
@@ -358,28 +360,72 @@ TEST_CASE("Bake direct light visibility kernel")
       CHECK(result.visibility[0] < 245);
    }
 
-   SUBCASE("the four strongest overlapping lights are slotted and overflow is counted")
+   SUBCASE("the four strongest overlapping occluded lights are slotted and overflow is counted")
    {
       BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, 10.f);
       for (int i = 0; i < 6; i++)
          scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f, static_cast<float>(i + 1)));
       BakeBvh bvh(scene.vertices, scene.indices);
       const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
       CHECK(result.influencingLightCount == 6);
+      CHECK(result.evaluatedLightCount == 4);
+      CHECK(result.unevaluatedLightCount == 2);
+      CHECK(result.unoccludedLightCount == 0);
       CHECK(result.lightIds[0] == 6);
       CHECK(result.lightIds[1] == 5);
       CHECK(result.lightIds[2] == 4);
       CHECK(result.lightIds[3] == 3);
    }
 
+   SUBCASE("unoccluded stronger lights yield their slots to weaker occluded lights")
+   {
+      BakeScene scene = MakeGroundScene();
+      AppendVerticalWall(scene, 10.f);
+      for (int i = 0; i < 5; i++)
+         scene.lights.push_back(MakeTestLight(-20.f, 0.f, 20.f, 10.f - static_cast<float>(i)));
+      scene.lights.push_back(MakeTestLight(20.f, 0.f, 20.f, 1.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      CHECK(result.influencingLightCount == 6);
+      CHECK(result.evaluatedLightCount == 6);
+      CHECK(result.unevaluatedLightCount == 0);
+      CHECK(result.unoccludedLightCount == 5);
+      CHECK(result.lightIds[0] == 6);
+      CHECK(result.lightIds[1] == 0);
+      CHECK(result.visibility[0] < 5);
+      CHECK(result.rays == 6);
+   }
+
+   SUBCASE("candidate backfill remains bounded by the original visibility ray budget")
+   {
+      BakeScene scene = MakeGroundScene();
+      for (int i = 0; i < 12; i++)
+         scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f, 1.f, 5.f));
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
+      CHECK(result.influencingLightCount == 12);
+      CHECK(result.evaluatedLightCount < 12);
+      CHECK(result.unevaluatedLightCount == 12 - result.evaluatedLightCount);
+      CHECK(result.rays <= BakeDirectLighting::kMaxVisibilityRaysPerTexel);
+      CHECK(result.lightIds[0] == 0);
+   }
+
    SUBCASE("back-side light rays do not self-shadow the receiver")
    {
       BakeScene scene = MakeGroundScene();
+      AppendHorizontalFloor(scene, -10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].opacity = 0.25f;
+      scene.materials[materialIndex].opacityActive = true;
       scene.lights.push_back(MakeTestLight(0.f, 0.f, -20.f));
       BakeBvh bvh(scene.vertices, scene.indices);
       const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
       REQUIRE(result.lightIds[0] == 1);
-      CHECK(result.visibility[0] > 250);
+      CHECK(result.visibility[0] > 170);
+      CHECK(result.visibility[0] < 210);
+      CHECK(result.unoccludedLightCount == 0);
    }
 
    SUBCASE("transmissive red plastic produces a red spectral shadow")
@@ -402,7 +448,7 @@ TEST_CASE("Bake direct light visibility kernel")
       CHECK(result.visibility[2] < 5);
    }
 
-   SUBCASE("base texture tint and alpha holes control spectral transmission")
+   SUBCASE("alpha holes transmit white and are not baked")
    {
       BakeScene scene = MakeGroundScene();
       AppendHorizontalFloor(scene, 10.f);
@@ -413,10 +459,9 @@ TEST_CASE("Bake direct light visibility kernel")
       scene.lights.push_back(MakeTestLight(0.f, 0.f, 20.f));
       BakeBvh bvh(scene.vertices, scene.indices);
       const BakeDirectLighting::TexelResult result = BakeDirectLighting::BakeTexel(scene, bvh, MakeGroundTexel(), 123, 0.5f);
-      REQUIRE(result.lightIds[0] == 1);
-      CHECK(result.visibility[0] > 250);
-      CHECK(result.visibility[1] > 250);
-      CHECK(result.visibility[2] > 250);
+      CHECK(result.lightIds[0] == 0);
+      CHECK(result.evaluatedLightCount == 1);
+      CHECK(result.unoccludedLightCount == 1);
    }
 
    SUBCASE("the ORM alpha mask disables thin-sheet transmission")

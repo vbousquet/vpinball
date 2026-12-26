@@ -149,20 +149,11 @@ BakeSpectrum SampleLightVisibility(
    return result;
 }
 
-void InsertLightCandidate(const int lightIndex, const float weight, int *indices, float *weights)
+struct LightCandidate
 {
-   if (weight <= weights[BakeDirectLighting::kSlotCount - 1])
-      return;
-   int insert = static_cast<int>(BakeDirectLighting::kSlotCount) - 1;
-   while (insert > 0 && weight > weights[insert - 1])
-   {
-      weights[insert] = weights[insert - 1];
-      indices[insert] = indices[insert - 1];
-      insert--;
-   }
-   weights[insert] = weight;
-   indices[insert] = lightIndex;
-}
+   int lightIndex = -1;
+   float weight = 0.f;
+};
 
 void DilateLightData(vector<uint8_t> &lightIndices, vector<uint8_t> &visibility, const vector<uint8_t> &coverage, const uint32_t width, const uint32_t height, const uint32_t texels)
 {
@@ -208,8 +199,8 @@ void DilateLightData(vector<uint8_t> &lightIndices, vector<uint8_t> &visibility,
 BakeDirectLighting::TexelResult BakeDirectLighting::BakeTexel(const BakeScene &scene, const BakeBvh &bvh, const BakeReceiverTexel &texel, const uint64_t seed, const float surfaceBias)
 {
    TexelResult result;
-   int candidateIndices[kSlotCount] = { -1, -1, -1, -1 };
-   float candidateWeights[kSlotCount] = { 0.f, 0.f, 0.f, 0.f };
+   LightCandidate candidates[kMaxBakedLights];
+   uint32_t candidateCount = 0;
 
    for (int lightIndex = 0; lightIndex < static_cast<int>(scene.lights.size()); lightIndex++)
    {
@@ -235,23 +226,49 @@ BakeDirectLighting::TexelResult BakeDirectLighting::BakeTexel(const BakeScene &s
       if (weight <= 1e-8f)
          continue;
       result.influencingLightCount++;
-      InsertLightCandidate(lightIndex, weight, candidateIndices, candidateWeights);
+      if (candidateCount < kMaxBakedLights)
+         candidates[candidateCount++] = { lightIndex, weight };
    }
 
-   for (uint32_t slot = 0; slot < kSlotCount; slot++)
+   std::sort(
+      candidates, candidates + candidateCount, [](const LightCandidate &a, const LightCandidate &b) { return a.weight != b.weight ? a.weight > b.weight : a.lightIndex < b.lightIndex; });
+
+   // White visibility is exactly the missing-slot fallback, so writing it would only consume a slot.
+   // Keep looking through lower-ranked candidates instead. The ray budget is the original worst-case
+   // cost of four fully integrated emitters; a candidate is evaluated only when even its maximum
+   // integration cost cannot exceed that budget, while converged early-out rays are refunded.
+   uint32_t slot = 0;
+   for (uint32_t candidate = 0; candidate < candidateCount && slot < kSlotCount; candidate++)
    {
-      const int lightIndex = candidateIndices[slot];
-      if (lightIndex < 0)
+      if (result.rays >= kMaxVisibilityRaysPerTexel)
+         break;
+      const BakeScene::LightEntry &light = scene.lights[candidates[candidate].lightIndex];
+      const uint32_t maxRays = light.emitterRadius > 1e-5f ? kEmitterSamples : 1;
+      if (result.rays + maxRays > kMaxVisibilityRaysPerTexel)
          continue;
+
       uint32_t rays = 0;
-      const BakeSpectrum visibility
-         = SampleLightVisibility(scene, bvh, scene.lights[lightIndex], texel, seed ^ (static_cast<uint64_t>(lightIndex + 1) * 0x9E3779B97F4A7C15ull), surfaceBias, &rays);
-      result.lightIds[slot] = static_cast<uint8_t>(lightIndex + 1);
-      result.visibility[slot * kChannelCount + 0] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.r, 0.f, 1.f) * 255.f)), 0, 255));
-      result.visibility[slot * kChannelCount + 1] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.g, 0.f, 1.f) * 255.f)), 0, 255));
-      result.visibility[slot * kChannelCount + 2] = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.b, 0.f, 1.f) * 255.f)), 0, 255));
+      const int lightIndex = candidates[candidate].lightIndex;
+      const BakeSpectrum visibility = SampleLightVisibility(scene, bvh, light, texel, seed ^ (static_cast<uint64_t>(lightIndex + 1) * 0x9E3779B97F4A7C15ull), surfaceBias, &rays);
+      result.evaluatedLightCount++;
       result.rays += rays;
+
+      const uint8_t visibilityR = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.r, 0.f, 1.f) * 255.f)), 0, 255));
+      const uint8_t visibilityG = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.g, 0.f, 1.f) * 255.f)), 0, 255));
+      const uint8_t visibilityB = static_cast<uint8_t>(clamp(static_cast<int>(lroundf(clamp(visibility.b, 0.f, 1.f) * 255.f)), 0, 255));
+      if (visibilityR == 255 && visibilityG == 255 && visibilityB == 255)
+      {
+         result.unoccludedLightCount++;
+         continue;
+      }
+
+      result.lightIds[slot] = static_cast<uint8_t>(lightIndex + 1);
+      result.visibility[slot * kChannelCount + 0] = visibilityR;
+      result.visibility[slot * kChannelCount + 1] = visibilityG;
+      result.visibility[slot * kChannelCount + 2] = visibilityB;
+      slot++;
    }
+   result.unevaluatedLightCount = result.influencingLightCount - result.evaluatedLightCount;
    return result;
 }
 

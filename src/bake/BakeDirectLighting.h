@@ -4,15 +4,18 @@
 
 #include "bake/BakeEnvironmentAO.h"
 
-// Per-texel direct-light visibility bake. For each receiver texel, the four strongest static PBR
-// lights are selected from their runtime irradiance footprint, then their spherical emitter is
-// integrated through the spectral transmission walk. Transparent plastics attenuate and tint all
-// three color channels independently; the runtime light color/state remains fully dynamic.
+// Per-texel direct-light visibility bake. For each receiver texel, static PBR lights are ranked
+// from their runtime irradiance footprint, then evaluated in that order through the spectral
+// transmission walk. Candidates whose quantized visibility is white are omitted: the missing-slot
+// runtime fallback is already white, so lower-ranked occluded candidates can use the slots instead.
+// Transparent plastics attenuate and tint all three color channels independently; the runtime light
+// color/state remains fully dynamic.
 namespace BakeDirectLighting
 {
 
 inline constexpr uint32_t kSlotCount = 4;
 inline constexpr uint32_t kEmitterSamples = 16;
+inline constexpr uint32_t kMaxVisibilityRaysPerTexel = kSlotCount * kEmitterSamples; // preserves the original four-slot worst-case integration budget
 inline constexpr uint32_t kMaxBakedLights = 255; // RGBA8 indices store light index + 1, zero means empty
 inline constexpr uint32_t kChannelCount = 3;
 inline constexpr uint32_t kVisibilityBytesPerSlot = 4; // RGBA8: spectral RGB plus one spare byte
@@ -31,7 +34,10 @@ struct TexelResult
 {
    uint8_t lightIds[kSlotCount] = { 0, 0, 0, 0 }; // BakeScene light index + 1
    uint8_t visibility[kSlotCount * kChannelCount] = { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 }; // slot-major RGB
-   uint32_t influencingLightCount = 0; // positive lights before slot truncation
+   uint32_t influencingLightCount = 0; // positive lights before slot/ray-budget truncation
+   uint32_t evaluatedLightCount = 0; // candidates whose visibility was integrated
+   uint32_t unevaluatedLightCount = 0; // positive candidates not integrated because the slots or ray budget were exhausted
+   uint32_t unoccludedLightCount = 0; // evaluated candidates omitted because their quantized visibility is white
    uint32_t rays = 0;
 };
 

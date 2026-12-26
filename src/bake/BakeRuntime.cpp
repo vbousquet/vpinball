@@ -469,7 +469,7 @@ void BakeDirectRows(std::shared_ptr<BakeRuntime::BakeWork> work, std::shared_ptr
       work->directLightRays.fetch_add(result.rays, std::memory_order_relaxed);
       if (result.lightIds[0] != 0)
          work->bakedLightTexels.fetch_add(1, std::memory_order_relaxed);
-      if (result.influencingLightCount > BakeDirectLighting::kSlotCount)
+      if (result.unevaluatedLightCount != 0)
          work->truncatedLightTexels.fetch_add(1, std::memory_order_relaxed);
       if (cancel->load(std::memory_order_acquire))
          return;
