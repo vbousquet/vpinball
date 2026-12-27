@@ -35,8 +35,8 @@
 #endif
 
 UIMAGE2D_RW(u_pprDepth, r32ui, 0);    // Depth competition table (z' bits, atomic min)
-IMAGE2D_RW(u_pprPayloadIn, r32f, 1);  // Payload table, input of the fill pass / output of the scatter
-IMAGE2D_WO(u_pprPayloadOut, r32f, 2); // Payload table, output of the fill pass
+IMAGE2D_RW(u_pprPayloadIn, rg32f, 1);  // Payload table, input of the fill pass / output of the scatter
+IMAGE2D_WO(u_pprPayloadOut, rg32f, 2); // Payload table, output of the fill pass
 
 uniform vec4 u_pprRegion; // xy = region size, zw = full resolution size
 uniform vec4 u_pprGeom;   // xy = table width/height, z = plane self exclusion distance, w = eye count
@@ -113,8 +113,10 @@ float pprPlaneDist(const vec3 p, const int plane)
       return p.y;
 }
 
-// Project the mirrored image of the source pixel for the given plane/eye. Returns the target pixel
-// inside the packed entry table in xy, the depth competition key in w (0 on rejection).
+// Project the mirrored image of the source pixel for the given plane/eye. Returns the unfloored
+// projection inside the region in xy (pixel units) and the depth competition key in w (0 on rejection):
+// the caller derives the target pixel by flooring and the fractional source position of the payload
+// (the unfloored position is what the exactness of the gather reconstruction relies on)
 vec4 pprScatterTarget(const vec3 posW, const int plane, const int eye)
 {
    const vec2 regionSize = u_pprRegion.xy;
@@ -125,9 +127,7 @@ vec4 pprScatterTarget(const vec3 posW, const int plane, const int eye)
    const vec3 uvz = pprViewToUvZ(mirV, eye);
    if ((uvz.x < 0.0) || (uvz.x >= 1.0) || (uvz.y < 0.0) || (uvz.y >= 1.0) || (uvz.z <= 0.0) || (uvz.z >= 1.0))
       return vec4(0.0, 0.0, 0.0, 0.0);
-   const ivec2 regionOrigin = ivec2((plane & 1) * int(regionSize.x), (plane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
-   const ivec2 target = regionOrigin + ivec2(uvz.xy * regionSize);
-   return vec4(vec2(target) + vec2(0.5, 0.5), 0.0, uvz.z);
+   return vec4(uvz.xy * regionSize, 0.0, uvz.z);
 }
 
 NUM_THREADS(8, 8, 1)
@@ -155,22 +155,28 @@ void main() {
       return;
    const vec3 posV = pprDepthToViewPos(uv, depth, eye);
    const vec3 posW = mul(u_matViewInv[eye], vec4(posV, 1.0)).xyz;
+   const vec2 regionSize = u_pprRegion.xy;
    for (int plane = 0; plane < 4; plane++)
    {
-      const vec4 target = pprScatterTarget(posW, plane, eye);
-      if (target.w == 0.0)
+      const vec4 proj = pprScatterTarget(posW, plane, eye);
+      if (proj.w == 0.0)
          continue;
-      const ivec2 tp = ivec2(target.xy);
+      const ivec2 regionOrigin = ivec2((plane & 1) * int(regionSize.x), (plane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
+      const ivec2 tp = regionOrigin + ivec2(proj.xy);
 #if defined(SCATTER1)
-      ATOMIC_MIN_IMAGE(u_pprDepth, tp, floatBitsToUint(target.w));
+      ATOMIC_MIN_IMAGE(u_pprDepth, tp, floatBitsToUint(proj.w));
 #else
       // Write the payload where this pixel won the competition: exact bit equality, the projection
       // being the same deterministic computation in both passes. Two winners with the exact same depth
-      // both write (benign last writer wins).
-      if (LOADPIXEL_r32ui(u_pprDepth, tp) == floatBitsToUint(target.w))
+      // both write (benign last writer wins). The payload is the fractional source position correcting
+      // the pixel center snap of the scatter: the projection lands at proj.xy while the target pixel
+      // center is floor(proj) + 0.5, so the position the gather must sample is the source pixel center
+      // plus the overshoot (unit Jacobian first order correction: srcPixel + 1 - frac(proj)). Positions
+      // are strictly positive, 0 marks the empty payload
+      if (LOADPIXEL_r32ui(u_pprDepth, tp) == floatBitsToUint(proj.w))
       {
-         const uint payload = uint(srcPixel.y * int(u_pprRegion.x) + srcPixel.x) + 1u; // 0 = empty
-         imageStore(u_pprPayloadIn, tp, vec4(float(payload), 0.0, 0.0, 0.0));
+         const vec2 corrected = vec2(srcPixel) + vec2(1.0, 1.0) - fract(proj.xy);
+         imageStore(u_pprPayloadIn, tp, vec4(corrected, 0.0, 0.0));
       }
 #endif
    }
@@ -191,17 +197,17 @@ void main() {
    const ivec2 size = regionSize * ivec2(2, 2 * nEyes);
    if (any(greaterThanEqual(pos, size)))
       return;
-   const float center = imageLoad(u_pprPayloadIn, pos).x;
-   if (center != 0.0)
+   const vec2 center = imageLoad(u_pprPayloadIn, pos).xy;
+   if (center.x != 0.0)
    {
-      imageStore(u_pprPayloadOut, pos, vec4(center, 0.0, 0.0, 0.0));
+      imageStore(u_pprPayloadOut, pos, vec4(center, 0.0, 0.0));
       return;
    }
    // Region bounds for this pixel (the dilation must not bleed across planes/eyes)
    const ivec2 regionOrigin = ivec2((pos.x / regionSize.x) * regionSize.x, (pos.y / regionSize.y) * regionSize.y);
    const ivec2 rmin = regionOrigin;
    const ivec2 rmax = regionOrigin + regionSize - 1;
-   float best = 0.0;
+   vec2 best = vec2(0.0, 0.0);
    uint bestKey = 0xFFFFFFFFu;
    int bestDist = 2147483647;
    // Radius back to 2: the full resolution scatter quarters the hole sizes, so the fill returns to
@@ -210,8 +216,8 @@ void main() {
       for (int dx = -2; dx <= 2; dx++)
       {
          const ivec2 np = clamp(pos + ivec2(dx, dy), rmin, rmax);
-         const float v = imageLoad(u_pprPayloadIn, np).x;
-         if (v == 0.0)
+         const vec2 v = imageLoad(u_pprPayloadIn, np).xy;
+         if (v.x == 0.0)
             continue;
          // The competition key is the winner depth bits (atomic min): smaller is closer to the camera,
          // the foreground layer the holes belong to. Spatial distance only breaks depth ties
@@ -224,6 +230,6 @@ void main() {
             bestDist = dist;
          }
       }
-   imageStore(u_pprPayloadOut, pos, vec4(-best, 0.0, 0.0, 0.0));
+   imageStore(u_pprPayloadOut, pos, vec4(-best.x, best.y, 0.0, 0.0));
 #endif
 }

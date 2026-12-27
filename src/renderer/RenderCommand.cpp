@@ -220,19 +220,19 @@ void RenderCommand::Execute(const int nInstances, const bool log)
          {
          case 0: // clear: write depth competition and payload tables
             bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32U);
-            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::RG32F);
             break;
          case 1: // scatter1: atomic min depth competition
             bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
             break;
          case 2: // scatter2: read the competition result, write the payload
             bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
-            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::Write, bgfx::TextureFormat::RG32F);
             break;
          default: // fill: dilate the payload
             bgfx::setImage(0, m_pprDepthCompTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32U);
-            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32F);
-            bgfx::setImage(2, m_pprPayloadOutTex, 0, bgfx::Access::Write, bgfx::TextureFormat::R32F);
+            bgfx::setImage(1, m_pprPayloadInTex, 0, bgfx::Access::ReadWrite, bgfx::TextureFormat::RG32F);
+            bgfx::setImage(2, m_pprPayloadOutTex, 0, bgfx::Access::Write, bgfx::TextureFormat::RG32F);
             break;
          }
          if (variant == 0 || variant == 3)

@@ -152,13 +152,13 @@ void main()
          const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(regionSize.x), (pprPlane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
          const vec2 packedSize = vec2(2.0 * regionSize.x, 2.0 * regionSize.y * N_EYES);
          const vec2 pprUv = (vec2(regionOrigin + pixel) + vec2(0.5, 0.5)) / packedSize;
-         // Dilated payloads are negated by the fill pass: the magnitude is the source pixel index,
-         // the sign marks the provenance for the debug visualization (direct scatter vs hole fill)
-         const float payloadRaw = texNoLod(tex_ssr_ppr, pprUv).x;
-         if (abs(payloadRaw) > 0.5)
+         // Dilated payloads are negated by the fill pass: the magnitude is the fractional source
+         // position, the sign marks the provenance for the debug visualization (direct scatter vs hole fill)
+         const vec2 payloadRaw = texNoLod(tex_ssr_ppr, pprUv).xy;
+         if (payloadRaw.x != 0.0)
          {
             gl_FragColor = u_ssrProbeParams.y > 0.5
-               ? (payloadRaw > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(0.45, 0.65, 0.0, 1.0))
+               ? (payloadRaw.x > 0.0 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(0.45, 0.65, 0.0, 1.0))
                : vec4(0.0, 0.0, 0.0, 0.0);
             return;
          }

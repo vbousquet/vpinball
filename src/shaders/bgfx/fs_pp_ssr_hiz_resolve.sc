@@ -108,12 +108,13 @@ void main()
       const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(regionSize.x), (pprPlane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
       const vec2 packedSize = vec2(2.0 * regionSize.x, 2.0 * regionSize.y * N_EYES);
       const vec2 pprUv = (vec2(regionOrigin + pixel) + vec2(0.5, 0.5)) / packedSize;
-      const float payload = abs(texNoLod(tex_ssr_ppr, pprUv).x);
-      if (payload > 0.5)
+      // Fractional source position in pixel units, correcting the pixel center snap of the scatter:
+      // the gather samples exactly where the mirror warp projects, bilinearly reconstructed by the
+      // trilinear color pyramid (x negated for dilation filled entries, the sign marking the provenance)
+      const vec2 payload = texNoLod(tex_ssr_ppr, pprUv).xy;
+      if (payload.x != 0.0)
       {
-         const int idx = int(payload + 0.5) - 1;
-         const ivec2 srcPx = ivec2(idx % int(regionSize.x), idx / int(regionSize.x));
-         const vec2 srcUv = (vec2(srcPx) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
+         const vec2 srcUv = vec2(abs(payload.x), payload.y) / u_ssrHizScreen.xy;
          const float clampedRoughness = max(roughness, 0.12);
          const float aperture = 2.0 * clampedRoughness * clampedRoughness;
          const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1];

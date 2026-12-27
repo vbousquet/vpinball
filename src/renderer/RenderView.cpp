@@ -1661,14 +1661,14 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
       const int packWidth = 2 * width;
       const int packHeight = 2 * height * layers;
       m_pprDepthCompTex = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32U, BGFX_TEXTURE_COMPUTE_WRITE);
-      m_pprPayloadTex[0] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
-      m_pprPayloadTex[1] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
+      m_pprPayloadTex[0] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::RG32F, BGFX_TEXTURE_COMPUTE_WRITE);
+      m_pprPayloadTex[1] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::RG32F, BGFX_TEXTURE_COMPUTE_WRITE);
       if (!bgfx::isValid(m_pprDepthCompTex) || !bgfx::isValid(m_pprPayloadTex[0]) || !bgfx::isValid(m_pprPayloadTex[1]))
       {
          ReleaseHiZSSRResources();
          return renderedRT;
       }
-      m_pprPayloadSampler = std::make_shared<Sampler>(rd, "SSR.PPR"s, sceneRT->m_type, m_pprPayloadTex[1], bgfx::TextureFormat::R32F, packWidth, packHeight, false);
+      m_pprPayloadSampler = std::make_shared<Sampler>(rd, "SSR.PPR"s, sceneRT->m_type, m_pprPayloadTex[1], bgfx::TextureFormat::RG32F, packWidth, packHeight, false);
    }
 
    rd->ResetRenderState();
