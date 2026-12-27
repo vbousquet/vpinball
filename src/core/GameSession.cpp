@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "audio/AudioPlayer.h"
+#include "bake/BakeRuntime.h"
 #include "core/editablereg.h"
 #include "core/VPApp.h"
 #include "core/VPXPluginAPIImpl.h"
@@ -19,6 +20,7 @@
 #include "physics/PhysicsEngine.h"
 #include "plugins/ControllerPlugin.h"
 #include "plugins/MsgPlugin.h"
+#include "renderer/AOMode.h"
 #include "renderer/Renderer.h"
 #include "renderer/Shader.h"
 #include "ui/live/LiveUI.h"
@@ -50,6 +52,7 @@ const char *GameSession::GetTableSessionPreparationPhase(const PreparationStep s
    case PreparationStep::PreloadTextures: return "Loading textures";
    case PreparationStep::InitializeVisuals: return "Initializing visuals";
    case PreparationStep::StartScript: return "Starting game scripts";
+   case PreparationStep::BakeStaticLighting: return "Baking static lighting";
    default: return nullptr;
    }
 }
@@ -73,9 +76,9 @@ void GameSession::InitTableSession(Player& host, const bool isInitial, const boo
       const PreparationStep executedStep = preparation.step;
       RunTableSessionPreparationStep(host, preparation);
 
-      // The frame submitted before the script start is the last loading frame: once the script is running,
-      // a loading UI update could change the play state before CompleteSession has suspended it for startup.
-      if (host.m_isStartupLoading && executedStep != PreparationStep::StartScript && executedStep != PreparationStep::CompleteSession)
+      // Startup owns the play state while its loading screen is open (see InGameUI::Update), so frames can be
+      // pumped after every step. The bake step additionally pumps continuously while waiting for completion.
+      if (host.m_isStartupLoading && executedStep != PreparationStep::BakeStaticLighting)
          host.m_loadingUI.PumpLoadingFrame(host);
    }
 }
@@ -137,6 +140,11 @@ void GameSession::RunTableSessionPreparationStep(Player &host, TableSessionPrepa
 
    case PreparationStep::CompleteSession:
       CompleteSession(host);
+      preparation.step = PreparationStep::BakeStaticLighting;
+      break;
+
+   case PreparationStep::BakeStaticLighting:
+      BakeStaticLighting(host);
       preparation.step = PreparationStep::Done;
       break;
 
@@ -355,8 +363,12 @@ void GameSession::ApplyMirroring(Player &host)
 
 void GameSession::PrepareTextureLoading(Player &host, const bool preloadTextures)
 {
-   // Loading screen for the rest of the startup (the UI rendering needs the physics)
-   if (preloadTextures)
+   // Loading screen for the rest of the startup (the UI rendering needs the physics). Texture preparation is
+   // skipped for fast in-place live-copy switches, but baked lighting still needs the screen: its initial bake
+   // is long enough that it must not run without progress feedback or the frame pumping needed by GPU baking.
+   // Use the selected mode rather than the effective one: the script may still enable table AO during initialization.
+   const bool startupBakeExpected = host.m_renderer != nullptr && host.m_renderer->GetSelectedAOMode() == static_cast<int>(AOMode::Baked);
+   if (preloadTextures || startupBakeExpected)
       host.m_loadingUI.BeginStartupLoadingScreen(host);
 
 #ifdef ENABLE_BGFX
@@ -567,6 +579,60 @@ void GameSession::CompleteSession(Player &host)
    m_tableSessionStartTime = (m_trackTableSessionStats && host.m_playing) ? SDL_GetTicksNS() / 1000 : 0;
    if (m_trackTableSessionStats)
       host.m_ptable->UpdateInfoFileOnGameStart();
+}
+
+void GameSession::BakeStaticLighting(Player &host)
+{
+#if defined(ENABLE_BGFX)
+   // The initial bake snapshots the table rest state initialized by the script. Run it as the last startup
+   // preparation step so the first gameplay frame can already use the converged static lighting data. Sessions
+   // without a startup loading screen (in particular full editing) keep the asynchronous in-game bake instead.
+   if (!host.m_isStartupLoading || host.m_renderer == nullptr || host.m_renderer->GetAOMode() != static_cast<int>(AOMode::Baked))
+      return;
+   BakeRuntime *const bakeRuntime = host.m_renderer->GetBakeRuntime();
+   if (bakeRuntime == nullptr)
+      return;
+
+   bakeRuntime->BeginPrepare(host.m_ptable);
+   const float progressStart = host.m_loadProgress->GetProgress();
+   unsigned int lastPushedFrame = host.m_loadingUI.m_pushedFrames;
+   uint64_t lastFrameTime = SDL_GetTicksNS() / 1000;
+   string phase;
+   while (host.GetCloseState() == Player::CS_PLAYING || host.GetCloseState() == Player::CS_USER_INPUT || host.GetCloseState() == Player::CS_CLOSE_CAPTURE_SCREENSHOT)
+   {
+      bakeRuntime->Update(host.m_ptable, true);
+      const BakeRuntime::Status status = bakeRuntime->GetStatus();
+      if (status.state == BakeRuntime::State::Complete || status.state == BakeRuntime::State::Error || status.state == BakeRuntime::State::Idle)
+         break;
+
+      const float bakeProgress = status.state == BakeRuntime::State::Preparing ? 0.f : clamp(status.progress, 0.f, 1.f);
+      if (progressStart < 95.f)
+         host.m_loadProgress->SetProgress("Baking Static Lighting..."s, progressStart + (95.f - progressStart) * bakeProgress);
+      if (status.state == BakeRuntime::State::Preparing)
+         phase = "Preparing static lighting bake"s;
+      else
+         phase = "Baking static lighting ("s + std::to_string(static_cast<int>(status.progress * 100.f + 0.5f)) + "%)"s;
+      host.m_startupLoadingPhase = phase;
+      host.m_loadingUI.PumpLoadingFrame(host);
+
+      // GPU dispatches need submitted frames. OpenXR may legitimately stop requesting them while the headset is
+      // idle or unfocused: do not turn the asynchronous bake into an unbounded startup deadlock in that situation.
+      const uint64_t now = SDL_GetTicksNS() / 1000;
+      if (host.m_loadingUI.m_pushedFrames != lastPushedFrame)
+      {
+         lastPushedFrame = host.m_loadingUI.m_pushedFrames;
+         lastFrameTime = now;
+      }
+      else if (now - lastFrameTime > 5000000)
+      {
+         PLOGW << "Startup bake wait interrupted as no frame was submitted for 5s; the bake will continue once rendering resumes";
+         break;
+      }
+      SDL_Delay(1);
+   }
+#else
+   (void)host;
+#endif
 }
 
 void GameSession::ShutdownTableSession(Player& host)

@@ -74,6 +74,9 @@ public:
 
    void Invalidate(); // Static scene content changed: cancel the current generation and restart lazily
    void Reset(); // Table/session changed: cancel and release all bake data
+   // Synchronously extract the current static scene and start its asynchronous preparation, bypassing the edit
+   // debounce. Used by startup once the script has initialized the table's rest state; no-op while a bake is active.
+   void BeginPrepare(PinTable *table);
    void Update(PinTable *table, bool requested);
    void Render(RenderDevice *renderDevice, OverlayMode mode, int bakeLightIndex);
 
@@ -101,7 +104,6 @@ public:
    struct BakeWork;
 
 private:
-   void BeginPrepare(PinTable *table);
    void PublishPreparedData();
    void StartBake();
    void UpdatePreview(bool force);

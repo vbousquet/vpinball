@@ -645,6 +645,8 @@ void BakeRuntime::Reset()
 
 void BakeRuntime::BeginPrepare(PinTable *table)
 {
+   if (m_state != State::Idle && m_state != State::Debounce)
+      return;
    const auto extractionStart = Clock::now();
    std::unique_ptr<BakeScene> extracted = BakeScene::Extract(table);
    const double extractionSeconds = SecondsSince(extractionStart);

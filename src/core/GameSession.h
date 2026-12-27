@@ -95,6 +95,7 @@ private:
       SetupParts,
       StartScript,
       CompleteSession,
+      BakeStaticLighting,
       Done
    };
 
@@ -122,4 +123,5 @@ private:
    void SetupPartBatch(Player &host, TableSessionPreparationState &preparation);
    void StartScript(Player &host);
    void CompleteSession(Player &host);
+   void BakeStaticLighting(Player &host);
 };

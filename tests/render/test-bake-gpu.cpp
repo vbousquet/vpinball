@@ -14,10 +14,11 @@
 #include "doctest.h"
 
 // Validation harness for the GPU bake engine: plays the default table with baked AO once per
-// engine (CPU reference, then GPU compute), waiting for bake completion before capturing, and
-// compares the converged renders statistically. The engines are expected to match visually but
-// not bitwise (GPU sampling uses a different hash sequence), so the comparison tolerance is
-// looser than the fixed-reference bitmap tests.
+// engine (CPU reference, then GPU compute), verifies that startup publishing already completed
+// when gameplay frames begin, captures after static-prerender settling, and compares the converged
+// renders statistically. The engines are expected to match visually but not bitwise (GPU sampling
+// uses a different hash sequence), so the comparison tolerance is looser than the fixed-reference
+// bitmap tests.
 
 namespace
 {
@@ -30,7 +31,7 @@ void CaptureBakedRender(
       std::filesystem::path tmpScreenshotPath;
       bool done;
       bool captureRequested;
-      unsigned int bakeSettleFrame = 0;
+      int bakeSettleFrame = -1;
       int finalBakeState = -1;
       int finalBakedLightCount = -1;
       int finalInspectionLightNames = 0;
@@ -47,7 +48,7 @@ void CaptureBakedRender(
    msgpi_msg_callback onPrepareFrame = [](const unsigned int msgId, void *context, void *msgData)
    {
       CaptureState *state = reinterpret_cast<CaptureState *>(context);
-      if (state->captureRequested || g_pplayer->m_overall_frames < 25)
+      if (state->captureRequested)
          return;
       BakeRuntime *bakeRuntime = g_pplayer->m_renderer->GetBakeRuntime();
       if (bakeRuntime == nullptr)
@@ -67,9 +68,9 @@ void CaptureBakedRender(
          return;
       // Once the bake is published, the static prerender must re-accumulate through the
       // bake-aware meshes: give it a fixed number of settling frames after first completion.
-      if (state->bakeSettleFrame == 0 && bakeSettled)
+      if (state->bakeSettleFrame < 0 && bakeSettled)
       {
-         state->bakeSettleFrame = g_pplayer->m_overall_frames;
+         state->bakeSettleFrame = static_cast<int>(g_pplayer->m_overall_frames);
          state->finalBakeState = static_cast<int>(status.state);
          state->finalBakedLightCount = static_cast<int>(status.bakedLightCount);
          state->finalInspectionLightNames = static_cast<int>(status.bakedLightNames->size());
@@ -87,7 +88,7 @@ void CaptureBakedRender(
                state->finalMatchedBakeLights++;
          }
       }
-      if (state->bakeSettleFrame != 0 && g_pplayer->m_overall_frames < state->bakeSettleFrame + 250)
+      if (state->bakeSettleFrame >= 0 && g_pplayer->m_overall_frames < static_cast<unsigned int>(state->bakeSettleFrame) + 250)
          return;
       if (g_pplayer->m_renderer->IsTemporalAccumulationInProgress())
       {
@@ -141,6 +142,8 @@ void CaptureBakedRender(
    CHECK(state.finalMatchedBakeLights > 0);
    CHECK(state.finalDirectLightRays > 0);
    CHECK(state.finalBakedLightTexels > 0);
+   CHECK(state.bakeSettleFrame >= 0);
+   CHECK(state.bakeSettleFrame < 10); // Startup bake must already be complete when the first gameplay frames run
 }
 
 // The direct-light overlay blends grayscale visibility against a dark-blue outside-influence
@@ -269,6 +272,80 @@ TEST_CASE("Baked spectral direct-light overlay smoke [render]")
    ResetVPX();
    CaptureBakedRender("test000-default-table.vpx"s, "testbake-direct-spectral.webp"s, 2, 7200, IF_BAKE_DIRECT_LIGHT, true);
    CHECK(CheckSpectralDirectLightOverlayBitmap("testbake-direct-spectral.webp"s));
+   ResetVPX();
+}
+
+TEST_CASE("Baked AO live-copy switch startup bake [render]")
+{
+   // In-place switches between a base table and its live copy skip texture preparation. Baked AO must
+   // still open the startup loading path and finish its initial bake before the first frame of the new session.
+   ResetVPX();
+
+   CComObject<PinTable> *table;
+   CComObject<PinTable>::CreateInstance(&table);
+   table->AddRef();
+   TestFileFeedback feedback;
+   CHECK(SUCCEEDED(table->LoadGameFromFilename(GetAssetPath() / "test000-default-table.vpx", feedback)));
+
+   PinTable *const liveTable = table->CopyForPlay(); // Initial reference owned by this test
+   liveTable->GetSettings().SetPlayer_DisableAO(true, false);
+   liveTable->GetSettings().SetPlayer_DynamicAO(true, false); // Baked mode, see AOMode.h
+   g_settingsService.GetAppSettings().SetPlayer_BakeAOEngine(2, false);
+   g_settingsService.GetAppSettings().SetPlayer_GfxBackend("Direct3D11"s, false);
+
+   struct SwitchState
+   {
+      PinTable *liveTable;
+      int phase = 0;
+      int firstBakeState = -1;
+   } state { liveTable };
+
+   msgpi_msg_callback onPrepareFrame = [](const unsigned int msgId, void *context, void *msgData)
+   {
+      SwitchState *state = reinterpret_cast<SwitchState *>(context);
+      Player *const player = g_pplayer;
+      if (player->m_overall_frames > 1000)
+      {
+         MESSAGE("Timed out waiting for the live-copy table switch");
+         player->SetCloseState(Player::CS_STOP_PLAY);
+         state->phase = 2;
+         return;
+      }
+
+      if (state->phase == 0)
+      {
+         if (player->m_overall_frames < 30)
+            return;
+         state->liveTable->AddRef(); // Reference adopted by the in-place session switch
+         player->RequestSessionRestart(state->liveTable, Player::PlayMode::Play, Player::VROverride::Auto, false, nullptr);
+         state->phase = 1;
+         return;
+      }
+
+      if (state->phase == 1 && player->m_ptable == state->liveTable)
+      {
+         BakeRuntime *const bakeRuntime = player->m_renderer->GetBakeRuntime();
+         state->firstBakeState = bakeRuntime != nullptr ? static_cast<int>(bakeRuntime->GetStatus().state) : -1;
+         state->phase = 2;
+         player->SetCloseState(Player::CS_STOP_PLAY);
+      }
+   };
+
+   LoadProgress loadProgress;
+   auto player = std::make_unique<Player>(table, Player::PlayMode::Play, loadProgress);
+   const unsigned int onPrepareFrameMsgId = player->m_pluginManager.GetMsgAPI().GetMsgID(VPXPI_NAMESPACE, VPXPI_EVT_ON_PREPARE_FRAME);
+   player->m_pluginManager.GetMsgAPI().SubscribeMsg(player->m_pluginAPI.GetVPXEndPointId(), onPrepareFrameMsgId, onPrepareFrame, &state);
+   player->GameLoop();
+   player->m_pluginManager.GetMsgAPI().UnsubscribeMsg(onPrepareFrameMsgId, onPrepareFrame, &state);
+   player->m_pluginManager.GetMsgAPI().ReleaseMsgID(onPrepareFrameMsgId);
+   player = nullptr;
+
+   CHECK(state.phase == 2);
+   CHECK(state.firstBakeState == static_cast<int>(BakeRuntime::State::Complete));
+
+   liveTable->Release();
+   table->Release();
+   g_settingsService.GetAppSettings().SetPlayer_BakeAOEngine(0, false);
    ResetVPX();
 }
 

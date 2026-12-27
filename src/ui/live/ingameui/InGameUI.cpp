@@ -228,8 +228,9 @@ void InGameUI::Update()
             }
          }
       }
-      else if (!activePage->IsPlayerPauseAllowed())
+      else if (!activePage->IsPlayerPauseAllowed() && !m_player->m_isStartupLoading)
       {
+         // Startup owns the play state: pumping the loading screen must not resume the session before its initialization completes
          m_player->SetPlayState(true);
       }
 
