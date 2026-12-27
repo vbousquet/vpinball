@@ -148,7 +148,7 @@ void main() {
    const int eye = int(gl_GlobalInvocationID.z);
    if (any(greaterThanEqual(srcPixel, ivec2(u_pprRegion.xy))))
       return;
-   const ivec2 fullPx = srcPixel * 2; // The depth prepass is full resolution, the scatter grid half
+   const ivec2 fullPx = srcPixel; // The scatter grid is the full resolution depth prepass itself
    const vec2 uv = (vec2(fullPx) + 0.5) / u_pprRegion.zw; // uv matching the sampled depth texel
    const float depth = DEPTH_FETCH(fullPx, eye);
    if ((depth == 1.0) || (depth == 0.0)) // Sky or ancillary window: no positional content to mirror
@@ -204,8 +204,10 @@ void main() {
    float best = 0.0;
    uint bestKey = 0xFFFFFFFFu;
    int bestDist = 2147483647;
-   for (int dy = -3; dy <= 3; dy++)
-      for (int dx = -3; dx <= 3; dx++)
+   // Radius back to 2: the full resolution scatter quarters the hole sizes, so the fill returns to
+   // its small gap cleanup role and the longer copies that ghosted the thin reflected content recede
+   for (int dy = -2; dy <= 2; dy++)
+      for (int dx = -2; dx <= 2; dx++)
       {
          const ivec2 np = clamp(pos + ivec2(dx, dy), rmin, rmax);
          const float v = imageLoad(u_pprPayloadIn, np).x;

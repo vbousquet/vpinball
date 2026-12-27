@@ -146,12 +146,12 @@ void main()
       pprPlane = pprReflectorPlane(posW, normalW);
       if (pprPlane >= 0)
       {
-         const vec2 halfSize = u_ssrHizScreen.zw;
+         const vec2 regionSize = u_ssrHizScreen.xy; // The entry tables are full resolution
          const int eye = int(round(v_eye));
-         const ivec2 halfPixel = ivec2(u * halfSize);
-         const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(halfSize.x), (pprPlane >> 1) * int(halfSize.y) + eye * 2 * int(halfSize.y));
-         const vec2 packedSize = vec2(2.0 * halfSize.x, 2.0 * halfSize.y * N_EYES);
-         const vec2 pprUv = (vec2(regionOrigin + halfPixel) + vec2(0.5, 0.5)) / packedSize;
+         const ivec2 pixel = ivec2(u * regionSize);
+         const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(regionSize.x), (pprPlane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
+         const vec2 packedSize = vec2(2.0 * regionSize.x, 2.0 * regionSize.y * N_EYES);
+         const vec2 pprUv = (vec2(regionOrigin + pixel) + vec2(0.5, 0.5)) / packedSize;
          // Dilated payloads are negated by the fill pass: the magnitude is the source pixel index,
          // the sign marks the provenance for the debug visualization (direct scatter vs hole fill)
          const float payloadRaw = texNoLod(tex_ssr_ppr, pprUv).x;

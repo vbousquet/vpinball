@@ -102,18 +102,18 @@ void main()
    const int pprPlane = (u_ssrProbeParams.y < 0.5) ? pprReflectorPlane(mul(mPprViewInv, vec4(posV, 1.0)).xyz, mul(mPprViewInv, vec4(N, 0.0)).xyz) : -1;
    if (pprPlane >= 0)
    {
-      const vec2 halfSize = u_ssrHizScreen.zw;
+      const vec2 regionSize = u_ssrHizScreen.xy; // The entry tables are full resolution
       const int eye = int(round(v_eye));
-      const ivec2 halfPixel = ivec2(u * halfSize);
-      const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(halfSize.x), (pprPlane >> 1) * int(halfSize.y) + eye * 2 * int(halfSize.y));
-      const vec2 packedSize = vec2(2.0 * halfSize.x, 2.0 * halfSize.y * N_EYES);
-      const vec2 pprUv = (vec2(regionOrigin + halfPixel) + vec2(0.5, 0.5)) / packedSize;
+      const ivec2 pixel = ivec2(u * regionSize);
+      const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(regionSize.x), (pprPlane >> 1) * int(regionSize.y) + eye * 2 * int(regionSize.y));
+      const vec2 packedSize = vec2(2.0 * regionSize.x, 2.0 * regionSize.y * N_EYES);
+      const vec2 pprUv = (vec2(regionOrigin + pixel) + vec2(0.5, 0.5)) / packedSize;
       const float payload = abs(texNoLod(tex_ssr_ppr, pprUv).x);
       if (payload > 0.5)
       {
          const int idx = int(payload + 0.5) - 1;
-         const ivec2 srcPx = ivec2(idx % int(halfSize.x), idx / int(halfSize.x));
-         const vec2 srcUv = (vec2(srcPx * 2) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
+         const ivec2 srcPx = ivec2(idx % int(regionSize.x), idx / int(regionSize.x));
+         const vec2 srcUv = (vec2(srcPx) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
          const float clampedRoughness = max(roughness, 0.12);
          const float aperture = 2.0 * clampedRoughness * clampedRoughness;
          const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1];

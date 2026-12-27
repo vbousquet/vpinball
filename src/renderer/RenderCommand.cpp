@@ -196,16 +196,16 @@ void RenderCommand::Execute(const int nInstances, const bool log)
          if (!bgfx::isValid(m_rd->m_pprPrograms[i]))
             m_rd->m_pprPrograms[i] = bgfx::createProgram(bgfx::createEmbeddedShader(shaders, renderer, names[i]), true);
 
-      const int halfW = std::max(1, m_pprFullWidth / 2);
-      const int halfH = std::max(1, m_pprFullHeight / 2);
-      const int packW = 2 * halfW;
-      const int packH = 2 * halfH * m_pprEyes;
+      // Entry tables at full resolution: the exact gather is performed at full resolution in the
+      // resolve pass, and quartering the scatter samples striped the thin reflected content
+      const int packW = 2 * m_pprFullWidth;
+      const int packH = 2 * m_pprFullHeight * m_pprEyes;
       for (int variant = 0; variant < 4; variant++)
       {
          const int programIndex = variant * 2 + (isArray ? 1 : 0);
          // bgfx discards the bindings and uniform captures after each dispatch (BGFX_DISCARD_ALL default):
          // the uniforms and the depth texture must be set again for every single variant dispatch
-         const float region[4] = { (float)halfW, (float)halfH, (float)m_pprFullWidth, (float)m_pprFullHeight };
+         const float region[4] = { (float)m_pprFullWidth, (float)m_pprFullHeight, (float)m_pprFullWidth, (float)m_pprFullHeight };
          bgfx::setUniform(m_rd->m_pprRegionUniform, region);
          const float geom[4] = { m_pprTableWidth, m_pprTableHeight, 2.0f /* reflector surface self exclusion distance */, (float)m_pprEyes };
          bgfx::setUniform(m_rd->m_pprGeomUniform, geom);
@@ -238,7 +238,7 @@ void RenderCommand::Execute(const int nInstances, const bool log)
          if (variant == 0 || variant == 3)
             bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_pprPrograms[programIndex], (packW + 7) / 8, (packH + 7) / 8, 1);
          else
-            bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_pprPrograms[programIndex], (halfW + 7) / 8, (halfH + 7) / 8, m_pprEyes);
+            bgfx::dispatch(m_rd->m_activeViewId, m_rd->m_pprPrograms[programIndex], (m_pprFullWidth + 7) / 8, (m_pprFullHeight + 7) / 8, m_pprEyes);
       }
 #endif
       break;

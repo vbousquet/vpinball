@@ -1656,9 +1656,10 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
          rd->SetRenderTarget("SSR History Clear"s, m_ssrAccumRT[i], false, true);
          rd->Clear(clearType::TARGET, 0);
       }
-      // Pixel-projected reflection entry tables, packing the 4 reflector planes x eyes in a 2d grid
-      const int packWidth = 2 * halfWidth;
-      const int packHeight = 2 * halfHeight * layers;
+      // Pixel-projected reflection entry tables at full resolution (the exact gather is performed at
+      // full resolution in the resolve pass), packing the 4 reflector planes x eyes in a 2d grid
+      const int packWidth = 2 * width;
+      const int packHeight = 2 * height * layers;
       m_pprDepthCompTex = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32U, BGFX_TEXTURE_COMPUTE_WRITE);
       m_pprPayloadTex[0] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
       m_pprPayloadTex[1] = bgfx::createTexture2D(packWidth, packHeight, false, 1, bgfx::TextureFormat::R32F, BGFX_TEXTURE_COMPUTE_WRITE);
