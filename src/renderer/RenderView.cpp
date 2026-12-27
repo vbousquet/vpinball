@@ -1803,9 +1803,10 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_temporal);
    rd->DrawFullscreenTexturedQuad(rd->m_FBShader);
 
-   // 5. Full resolution joint bilateral resolve, compositing the reflection over the lit scene.
-   // Rays that missed or were occluded have a null confidence and fall back to the base shading,
-   // which already holds the baked/environment specular term
+   // 5. Full resolution resolve, compositing the reflection over the lit scene: the pixels covered by
+   // the planar reflector payload tables are gathered exactly (full resolution, unfiltered), the others
+   // upsample the accumulated half resolution march. Rays that missed or were occluded have a null
+   // confidence and fall back to the base shading, which already holds the baked/environment specular term
    RenderTarget* const outputRT = GetReflectionBufferTexture();
    rd->SetRenderTarget("SSR Resolve"s, outputRT, true);
    rd->AddRenderTargetDependency(renderedRT);
@@ -1816,8 +1817,16 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_accum, accumWriteRT->GetColorSampler());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
+   rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
+   rd->m_FBShader->SetVector(
+      ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizScreen, (float)width, (float)height, (float)halfWidth, (float)halfHeight);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f, 4.f, 0.f, maxMipLevel);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
    rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_resolve);
    rd->DrawFullscreenTexturedQuad(rd->m_FBShader);

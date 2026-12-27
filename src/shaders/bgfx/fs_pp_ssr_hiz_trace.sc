@@ -131,9 +131,14 @@ void main()
    // Exact planar reflections (pixel-projected): when the receiver surface lies on one of the 4 planar
    // reflectors of the playfield (the playfield plane itself or one of the 3 side walls rising to the
    // glass), the mirrored scene pixels scattered by the compute passes give the exact reflected content,
-   // free of any marching artifact. The entry table indexed by the plane/eye region at this pixel holds
-   // the source pixel winning the depth competition, or 0 where no mirrored content landed (holes larger
-   // than the dilation, or content outside of the frame): those fall through to the HiZ march below.
+   // free of any marching artifact. The exact gather is not performed here but at full resolution in
+   // the resolve pass: the exact content is noise free by construction (no marching, no hit validation,
+   // a constant mirror direction field per plane), so the half resolution representation, the denoise
+   // spreading and the temporal accumulation of this chain can only degrade it. Covered pixels thus
+   // leave the chain empty handed, the resolve gathering them exactly instead; pixels the entry table
+   // does not cover (holes larger than the dilation, or content outside of the frame) fall through to
+   // the HiZ march below as before. In debug mode the coverage is still reported here, the visualization
+   // flowing through the chain as the reflection sources display
    int pprPlane = -1;
    const vec3 posW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
    const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
@@ -150,20 +155,11 @@ void main()
          // Dilated payloads are negated by the fill pass: the magnitude is the source pixel index,
          // the sign marks the provenance for the debug visualization (direct scatter vs hole fill)
          const float payloadRaw = texNoLod(tex_ssr_ppr, pprUv).x;
-         const float payload = abs(payloadRaw);
-         if (payload > 0.5)
+         if (abs(payloadRaw) > 0.5)
          {
-            // Decode the source pixel and read the prefiltered color pyramid at the lobe footprint,
-            // the same roughness aware blur as the marched reflections
-            const int idx = int(payload + 0.5) - 1;
-            const ivec2 srcPx = ivec2(idx % int(halfSize.x), idx / int(halfSize.x));
-            const vec2 srcUv = (vec2(srcPx * 2) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
-            const float projScalePpr = 0.5 * u_ssrHizScreen.y * mProj[1][1];
-            const float footprintPpr = max(aperture * projScalePpr, 1.0);
-            const float colorLodPpr = clamp(log2(footprintPpr), 0.0, u_ssrHizParams.w);
             gl_FragColor = u_ssrProbeParams.y > 0.5
                ? (payloadRaw > 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(0.45, 0.65, 0.0, 1.0))
-               : vec4(texStereoLod(tex_ssr_color, srcUv, colorLodPpr).rgb, 1.0);
+               : vec4(0.0, 0.0, 0.0, 0.0);
             return;
          }
       }

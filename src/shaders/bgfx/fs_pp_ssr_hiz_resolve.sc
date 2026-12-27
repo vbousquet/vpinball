@@ -1,11 +1,12 @@
 // license:GPLv3+
 
-// Full resolution resolve of the temporally accumulated half resolution HiZ SSR: joint bilateral
-// upsampling of the accumulated reflection against the depth prepass depth/normals, weighted by
-// the surface reflection strength (depth prepass attribute attachment) and a fresnel-like view
-// dependent weight, additively composited over the lit scene. The march output is continuous
-// everywhere (smooth validation, scene content fallback instead of black misses) so it is
-// composited as is; the base shading's baked/environment specular remains underneath.
+// Full resolution resolve of the HiZ SSR: the pixels covered by the pixel-projected planar reflectors
+// are gathered here exactly, at full resolution and free of any filtering (the exact content is noise
+// free by construction, so the half resolution representation, the denoise spreading and the temporal
+// accumulation of the march chain would only degrade it), the other pixels upsampling the temporally
+// accumulated half resolution march with a joint bilateral filter. Weighted by the surface reflection
+// strength (depth prepass attribute attachment) and a fresnel-like view dependent weight, additively
+// composited over the lit scene; the base shading's baked/environment specular remains underneath.
 
 #ifdef STEREO
 $input v_texcoord0, v_eye
@@ -23,8 +24,41 @@ SAMPLER2DSTEREO(tex_normals,     6);  // Depth prepass color attachment: xy = sh
 SAMPLER2DSTEREO(tex_ssr_attrib,  11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
 SAMPLER2DSTEREO(tex_ssr_accum,   14); // Half resolution accumulated reflection
 SAMPLER2DSTEREO(tex_ssr_hiz,     12); // HiZ pyramid (only referenced by the unused marcher in the shared header)
+SAMPLER2DSTEREO(tex_ssr_color,   13); // Roughness prefiltered lit scene color pyramid
+SAMPLER2D(tex_ssr_ppr,           15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
+
+uniform vec4 u_ssrHizParams; // w = HiZ mip count - 1
+uniform vec4 u_ssrHizScreen; // xy = full resolution size, zw = half resolution size
+uniform vec4 u_ssrProbeParams; // y = reflection sources debug visualization flag
+uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
+#ifdef STEREO
+   uniform mat4 u_pprMatViewInv[2];
+   #define mPprViewInv u_pprMatViewInv[int(round(v_eye))]
+#else
+   uniform mat4 u_pprMatViewInv;
+   #define mPprViewInv u_pprMatViewInv
+#endif
 
 #include "ssr_hiz_common.sh"
+
+// Identify the exact planar reflector a pixel's surface belongs to, if any (same test as the trace pass)
+int pprReflectorPlane(const vec3 posW, const vec3 normalW)
+{
+   const float tableW = u_pprParams.x;
+   const float tableH = u_pprParams.y;
+   const float distTol = u_pprParams.z;
+   const float glassH = u_pprParams.w;
+   const float cosTol = 0.9; // The planar mirror is exact only for surfaces parallel to the plane
+   if ((normalW.z > cosTol) && (abs(posW.z) < distTol) && (posW.x >= 0.0) && (posW.x <= tableW) && (posW.y >= 0.0) && (posW.y <= tableH))
+      return 0;
+   if ((normalW.x > cosTol) && (abs(posW.x) < distTol) && (posW.y >= 0.0) && (posW.y <= tableH) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 1;
+   if ((normalW.x < -cosTol) && (abs(posW.x - tableW) < distTol) && (posW.y >= 0.0) && (posW.y <= tableH) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 2;
+   if ((normalW.y > cosTol) && (abs(posW.y) < distTol) && (posW.x >= 0.0) && (posW.x <= tableW) && (posW.z >= 0.0) && (posW.z <= glassH))
+      return 3;
+   return -1;
+}
 
 void main()
 {
@@ -47,8 +81,51 @@ void main()
       return;
    }
 
+   // The stored normals are sign ambiguous (flipped to positive z, see the trace pass): orient toward
+   // the viewer, which the fresnel weight requires (an away pointing normal saturated to a null
+   // cosTheta, weighing the reflection at the grazing maximum whatever the true incidence)
+   const vec3 posV = ssrDepthToViewPos(u, depth0 SSR_EYE_ARG);
+   const vec3 Vv = -normalize(posV);
+   vec3 N = ssrDecodeNormal(texStereoNoLod(tex_normals, u).xy);
+   if (dot(N, Vv) < 0.0)
+      N = -N;
+   const float cosTheta = saturate(dot(N, Vv));
+   const float fresnelW = 0.4 + 0.6 * pow(1.0 - cosTheta, 3.0);
+
+   // Exact planar reflections, gathered here at full resolution: the payload table entry at this pixel
+   // holds the mirrored source pixel winning the depth competition, dilation filled into small holes
+   // (negated, the sign only marking the fill provenance for the trace pass debug visualization). The
+   // lobe footprint mip selection is the same roughness aware cone tracing integration as the march
+   // path, minus the curvature widening: the exact gather is a warp lookup, not a reflection direction
+   // field, so receiver curvature does not alias it. Skipped in debug mode, the reflection sources
+   // visualization flowing through the accumulated chain instead
+   const int pprPlane = (u_ssrProbeParams.y < 0.5) ? pprReflectorPlane(mul(mPprViewInv, vec4(posV, 1.0)).xyz, mul(mPprViewInv, vec4(N, 0.0)).xyz) : -1;
+   if (pprPlane >= 0)
+   {
+      const vec2 halfSize = u_ssrHizScreen.zw;
+      const int eye = int(round(v_eye));
+      const ivec2 halfPixel = ivec2(u * halfSize);
+      const ivec2 regionOrigin = ivec2((pprPlane & 1) * int(halfSize.x), (pprPlane >> 1) * int(halfSize.y) + eye * 2 * int(halfSize.y));
+      const vec2 packedSize = vec2(2.0 * halfSize.x, 2.0 * halfSize.y * N_EYES);
+      const vec2 pprUv = (vec2(regionOrigin + halfPixel) + vec2(0.5, 0.5)) / packedSize;
+      const float payload = abs(texNoLod(tex_ssr_ppr, pprUv).x);
+      if (payload > 0.5)
+      {
+         const int idx = int(payload + 0.5) - 1;
+         const ivec2 srcPx = ivec2(idx % int(halfSize.x), idx / int(halfSize.x));
+         const vec2 srcUv = (vec2(srcPx * 2) + vec2(0.5, 0.5)) / u_ssrHizScreen.xy;
+         const float clampedRoughness = max(roughness, 0.12);
+         const float aperture = 2.0 * clampedRoughness * clampedRoughness;
+         const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1];
+         const float footprint = max(aperture * projScale, 1.0);
+         const float colorLod = clamp(log2(footprint), 0.0, u_ssrHizParams.w);
+         const vec3 exactRad = texStereoLod(tex_ssr_color, srcUv, colorLod).rgb;
+         gl_FragColor = vec4(color0 + strength * fresnelW * exactRad, 1.0);
+         return;
+      }
+   }
+
    // Joint bilateral 2x2 upsampling of the half resolution accumulation
-   const vec3 N = ssrDecodeNormal(texStereoNoLod(tex_normals, u).xy);
    const vec2 halfUV = u;
    const vec2 texel = halfUV / w_h_height.xy - 0.5; // position in half res texels
    const vec2 baseTexel = floor(texel);
@@ -73,16 +150,11 @@ void main()
    if (totalW > 0.0001)
       accum /= totalW;
 
-   // Fresnel like view dependent weight: reflections are physically weak at normal incidence and
+   // The accumulated reflection is composited as is, weighted by the surface strength and the fresnel
+   // like view dependent weight computed above: reflections are physically weak at normal incidence and
    // strong at grazing angles, and applying the full authored strength uniformly overshoots the
    // reflection energy (typ. the open playfield seen from above). The floor keeps a usable authoring
-   // range since the composite is additive instead of energy conserving.
-   const vec3 posV = ssrDepthToViewPos(u, depth0 SSR_EYE_ARG);
-   const vec3 Vv = -normalize(posV);
-   const float cosTheta = saturate(dot(N, Vv));
-   const float fresnelW = 0.4 + 0.6 * pow(1.0 - cosTheta, 3.0);
-
-   // The accumulated reflection is composited as is, additively weighted by the surface strength: the
+   // range since the composite is additive instead of energy conserving., additively weighted by the surface strength: the
    // continuous visibility of the march (smooth validation, fallback radiance instead of black misses)
    // makes it meaningful everywhere, so there is no hit rate to normalize nor miss to fade. In particular
    // un-premultiplying low confidence samples was tried and only amplified the artifact prone pixels
