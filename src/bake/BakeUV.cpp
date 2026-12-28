@@ -24,7 +24,7 @@ struct ReceiverInput
 
 } // namespace
 
-BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &options)
+BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &options, const std::shared_ptr<std::atomic<bool>> &cancel, std::atomic<float> *progress)
 {
    BakeUvLayout result;
    result.requestedTexelsPerUnit = options.texelsPerUnit;
@@ -64,6 +64,51 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
    }
 
    xatlas::Atlas *atlas = xatlas::Create();
+   struct ProgressContext
+   {
+      std::shared_ptr<std::atomic<bool>> cancel;
+      std::atomic<float> *progress = nullptr;
+   } progressContext { cancel, progress };
+   xatlas::SetProgressCallback(
+      atlas,
+      [](const xatlas::ProgressCategory category, const int categoryProgress, void *userData)
+      {
+         const ProgressContext *context = static_cast<const ProgressContext *>(userData);
+         if (context->cancel != nullptr && context->cancel->load(std::memory_order_acquire))
+            return false;
+         if (context->progress != nullptr)
+         {
+            float begin = 0.f;
+            float end = 1.f;
+            switch (category)
+            {
+            case xatlas::ProgressCategory::AddMesh:
+               begin = 0.f;
+               end = 0.08f;
+               break;
+            case xatlas::ProgressCategory::ComputeCharts:
+               begin = 0.08f;
+               end = 0.78f;
+               break;
+            case xatlas::ProgressCategory::PackCharts:
+               begin = 0.78f;
+               end = 0.93f;
+               break;
+            case xatlas::ProgressCategory::BuildOutputMeshes:
+               begin = 0.93f;
+               end = 1.f;
+               break;
+            }
+            // Packing may run several times when the density is reduced to fit the atlas budget;
+            // keep the reported progress monotonic so retries never jump backwards.
+            const float value = begin + (end - begin) * clamp(categoryProgress, 0, 100) * 0.01f;
+            float current = context->progress->load(std::memory_order_relaxed);
+            while (value > current && !context->progress->compare_exchange_weak(current, value, std::memory_order_relaxed))
+               ;
+         }
+         return true;
+      },
+      &progressContext);
    bool addFailed = false;
    string addError;
    for (ReceiverInput &input : inputs)
@@ -97,6 +142,8 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
       decl.vertexPositionStride = sizeof(Vertex3D_NoTex2);
       decl.vertexNormalData = reinterpret_cast<const uint8_t *>(input.compactVertices.data()) + 3 * sizeof(float);
       decl.vertexNormalStride = sizeof(Vertex3D_NoTex2);
+      decl.vertexUvData = reinterpret_cast<const uint8_t *>(input.compactVertices.data()) + 6 * sizeof(float);
+      decl.vertexUvStride = sizeof(Vertex3D_NoTex2);
       decl.indexData = input.compactIndices.data();
       decl.indexCount = static_cast<uint32_t>(input.compactIndices.size());
       decl.indexFormat = xatlas::IndexFormat::UInt32;
@@ -112,13 +159,57 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
    if (!addFailed)
    {
       xatlas::ChartOptions chartOptions;
+      // Imported parts usually carry meaningful UV islands. Respecting their seams keeps closely
+      // welded high-density meshes from growing very large unified charts, which is both faster
+      // and a better match for the authored texture-space discontinuities.
+      chartOptions.useInputMeshUvs = true;
+      // Texture UVs are only seams for the bake chart generator. They frequently use arbitrary
+      // scales, mirroring or extreme anisotropy; preserving their exact parameterization would
+      // make bake texel density non-uniform and produce very sparse chart images.
+      chartOptions.parameterizeInputMeshUvs = true;
+      xatlas::ComputeCharts(atlas, chartOptions);
+      if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+      {
+         result.error = "bake UV generation cancelled";
+         xatlas::Destroy(atlas);
+         return result;
+      }
+
+      // Pack, retrying with a reduced texel density when the atlas exceeds the dimension budget.
+      // Chart computation above is density-independent and by far the most expensive step, while
+      // PackCharts may be called repeatedly on the same charts, so retries are comparatively cheap.
       xatlas::PackOptions packOptions;
       packOptions.texelsPerUnit = options.texelsPerUnit;
       packOptions.padding = options.padding;
       packOptions.bilinear = true;
       packOptions.blockAlign = options.blockAlign;
       packOptions.bruteForce = false;
-      xatlas::Generate(atlas, chartOptions, packOptions);
+      for (int attempt = 0; attempt < max(1, options.maxAttempts); attempt++)
+      {
+         xatlas::PackCharts(atlas, packOptions);
+         if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+         {
+            result.error = "bake UV generation cancelled";
+            xatlas::Destroy(atlas);
+            return result;
+         }
+         if (options.maxDimension == 0 || max(atlas->width, atlas->height) <= options.maxDimension || attempt + 1 >= max(1, options.maxAttempts))
+            break;
+         PLOGI << "Bake UV attempt " << (attempt + 1) << " produced a " << atlas->width << 'x' << atlas->height << " atlas (" << atlas->chartCount << " charts, utilization "
+               << (atlas->atlasCount > 0 && atlas->utilization != nullptr ? atlas->utilization[0] : 0.f) << ") exceeding the " << options.maxDimension << " texel limit";
+         // Chart images scale with the texel density but their fixed padding border does not, so
+         // atlas dimensions shrink sub-linearly in texelsPerUnit. Correcting with the empirically
+         // measured exponent (~0.55 for fragmented receiver meshes) converges in one or two retries
+         // where a linear correction would need twice as many.
+         const float scale = static_cast<float>(options.maxDimension) * 0.92f / static_cast<float>(max(atlas->width, atlas->height));
+         packOptions.texelsPerUnit *= clamp(powf(scale, 1.8f), 0.3f, 0.95f);
+      }
+      if (cancel != nullptr && cancel->load(std::memory_order_acquire))
+      {
+         result.error = "bake UV generation cancelled";
+         xatlas::Destroy(atlas);
+         return result;
+      }
 
       if (atlas->atlasCount != 1)
       {

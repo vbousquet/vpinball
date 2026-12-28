@@ -73,6 +73,7 @@ public:
    BakeRuntime &operator=(const BakeRuntime &) = delete;
 
    void Invalidate(); // Static scene content changed: cancel the current generation and restart lazily
+   void CancelInFlight(); // Request prompt cancellation without releasing published data (used during application shutdown)
    void Reset(); // Table/session changed: cancel and release all bake data
    // Synchronously extract the current static scene and start its asynchronous preparation, bypassing the edit
    // debounce. Used by startup once the script has initialized the table's rest state; no-op while a bake is active.

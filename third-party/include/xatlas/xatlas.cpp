@@ -51,6 +51,7 @@ Copyright (c) 2012 Brandon Pelfrey
 #define __STDC_LIMIT_MACROS
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef XA_DEBUG
@@ -7270,7 +7271,7 @@ public:
 	void parameterize(const ChartOptions &options, UniformGrid2 &boundaryGrid)
 	{
 		const uint32_t unifiedVertexCount = m_unifiedMesh->vertexCount();
-		if (m_generatorType == segment::ChartGeneratorType::OriginalUv) {
+		if (m_generatorType == segment::ChartGeneratorType::OriginalUv && !options.parameterizeInputMeshUvs) {
 		} else {
 			// Project vertices to plane.
 			XA_PROFILE_START(parameterizeChartsOrthogonal)
@@ -7278,7 +7279,7 @@ public:
 				m_unifiedMesh->texcoord(i) = Vector2(dot(m_basis.tangent, m_unifiedMesh->position(i)), dot(m_basis.bitangent, m_unifiedMesh->position(i)));
 			XA_PROFILE_END(parameterizeChartsOrthogonal)
 			// Computing charts checks for flipped triangles and boundary intersection. Don't need to do that again here if chart is planar.
-			if (m_type != ChartType::Planar && m_generatorType != segment::ChartGeneratorType::OriginalUv) {
+			if (m_type != ChartType::Planar && (m_generatorType != segment::ChartGeneratorType::OriginalUv || options.parameterizeInputMeshUvs)) {
 				XA_PROFILE_START(parameterizeChartsEvaluateQuality)
 				m_quality.computeBoundaryIntersection(m_unifiedMesh, boundaryGrid);
 				m_quality.computeFlippedFaces(m_unifiedMesh, nullptr);
@@ -8409,13 +8410,172 @@ struct Atlas
 #else
 		const bool createImage = options.createImage;
 #endif
-		// chartImage: result from conservative rasterization
+	// xatlas' original random search is extremely expensive and unstable for atlases with tens of
+	// thousands of small charts: every chart performs thousands of bit-image overlap tests and a few
+	// unlucky placements can stretch the atlas into a very long strip. Use a deterministic skyline
+	// rectangle layout for the unconstrained single-atlas case. The rectangles are the already padded,
+	// conservative chart bounds, so placing the actual bit images at these positions cannot overlap.
+	struct SkylineNode
+	{
+		int x, y, width;
+	};
+	struct SkylinePlacement
+	{
+		int x = 0, y = 0, r = 0;
+	};
+	Array<SkylinePlacement> skylinePlacements;
+	const bool useSkylineLayout = maxResolution == 0 && !options.bruteForce;
+	if (useSkylineLayout) {
+		double rectangleArea = 0.0;
+		int requiredWidth = 1;
+		for (uint32_t c = 0; c < chartCount; c++) {
+			const int cw = ftoi_ceil(chartExtents[c].x) + options.padding;
+			const int ch = ftoi_ceil(chartExtents[c].y) + options.padding;
+			rectangleArea += double(cw) * double(ch);
+			requiredWidth = max(requiredWidth, options.rotateCharts ? min(cw, ch) : cw);
+		}
+		const int targetWidth = max(requiredWidth, ftoi_ceil((float)sqrt(rectangleArea / 0.78)));
+		Array<SkylineNode> nodes;
+		SkylineNode initialNode;
+		initialNode.x = 0;
+		initialNode.y = 0;
+		initialNode.width = targetWidth;
+		nodes.push_back(initialNode);
+		skylinePlacements.resize(chartCount);
+		for (uint32_t i = 0; i < chartCount; i++) {
+			if ((i & 0xff) == 0 && progressFunc) {
+				if (!progressFunc(ProgressCategory::PackCharts, 0, progressUserData))
+					return false;
+			}
+			const uint32_t c = ranks[chartCount - i - 1]; // largest chart first, matching the rasterization order below
+			const int baseWidth = ftoi_ceil(chartExtents[c].x) + options.padding;
+			const int baseHeight = ftoi_ceil(chartExtents[c].y) + options.padding;
+			int bestX = 0, bestY = 0, bestRotation = 0, bestWidth = baseWidth, bestHeight = baseHeight;
+			int bestTop = INT_MAX;
+			for (int r = 0; r < 2; r++) {
+				if (r == 1) {
+					if (!options.rotateCharts)
+						break;
+				}
+				const int cw = r == 0 ? baseWidth : baseHeight;
+				const int ch = r == 0 ? baseHeight : baseWidth;
+				if (cw > targetWidth)
+					continue;
+				for (uint32_t nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++) {
+					const int x = nodes[nodeIndex].x;
+					if (x + cw > targetWidth)
+						continue;
+					int y = 0;
+					int remaining = cw;
+					uint32_t span = nodeIndex;
+					while (remaining > 0 && span < nodes.size()) {
+						y = max(y, nodes[span].y);
+						remaining -= nodes[span].width;
+						span++;
+					}
+					if (remaining > 0)
+						continue;
+					const int top = y + ch;
+					if (top < bestTop || (top == bestTop && x < bestX)) {
+						bestTop = top;
+						bestX = x;
+						bestY = y;
+						bestRotation = r;
+						bestWidth = cw;
+						bestHeight = ch;
+					}
+				}
+			}
+			if (bestTop == INT_MAX) {
+				// The width requirement above should make this unreachable. Keep a deterministic fallback
+				// for degenerate chart dimensions rather than dropping the chart.
+				bestX = 0;
+				bestY = 0;
+				for (uint32_t nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++)
+					bestY = max(bestY, nodes[nodeIndex].y);
+				bestRotation = 0;
+				bestWidth = baseWidth;
+				bestHeight = baseHeight;
+			}
+			SkylinePlacement &placement = skylinePlacements[c];
+			placement.x = bestX;
+			placement.y = bestY;
+			placement.r = bestRotation;
+			const int endX = bestX + bestWidth;
+			const int newY = bestY + bestHeight;
+			Array<SkylineNode> updated;
+			bool inserted = false;
+			for (uint32_t nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++) {
+				const SkylineNode node = nodes[nodeIndex];
+				const int nodeEnd = node.x + node.width;
+				if (nodeEnd <= bestX || node.x >= endX) {
+					if (!inserted && node.x >= endX) {
+						SkylineNode placed;
+						placed.x = bestX;
+						placed.y = newY;
+						placed.width = bestWidth;
+						updated.push_back(placed);
+						inserted = true;
+					}
+					updated.push_back(node);
+					continue;
+				}
+				if (!inserted) {
+					if (node.x < bestX) {
+						SkylineNode left;
+						left.x = node.x;
+						left.y = node.y;
+						left.width = bestX - node.x;
+						updated.push_back(left);
+					}
+					SkylineNode placed;
+					placed.x = bestX;
+					placed.y = newY;
+					placed.width = bestWidth;
+					updated.push_back(placed);
+					inserted = true;
+				}
+				if (nodeEnd > endX) {
+					SkylineNode right;
+					right.x = endX;
+					right.y = node.y;
+					right.width = nodeEnd - endX;
+					updated.push_back(right);
+				}
+			}
+			if (!inserted) {
+				SkylineNode placed;
+				placed.x = bestX;
+				placed.y = newY;
+				placed.width = bestWidth;
+				updated.push_back(placed);
+			}
+			nodes.clear();
+			for (uint32_t nodeIndex = 0; nodeIndex < updated.size(); nodeIndex++) {
+				SkylineNode node = updated[nodeIndex];
+				if (node.width <= 0)
+					continue;
+				if (!nodes.isEmpty() && nodes.back().y == node.y && nodes.back().x + nodes.back().width == node.x) {
+					SkylineNode &last = nodes[nodes.size() - 1];
+					last.width += node.width;
+				} else
+					nodes.push_back(node);
+			}
+		}
+	}
+
+	// chartImage: result from conservative rasterization
 		// chartImageBilinear: chartImage plus any texels that would be sampled by bilinear filtering.
 		// chartImagePadding: either chartImage or chartImageBilinear depending on options, with a dilate filter applied options.padding times.
 		// Rotated versions swap x and y.
 		BitImage chartImage, chartImageBilinear, chartImagePadding;
 		BitImage chartImageRotated, chartImageBilinearRotated, chartImagePaddingRotated;
 		UniformGrid2 boundaryEdgeGrid;
+		if (useSkylineLayout && m_bitImages.isEmpty()) {
+			m_bitImages.push_back(XA_NEW_ARGS(MemTag::Default, BitImage, resolution, resolution));
+			if (createImage)
+				m_atlasImages.push_back(XA_NEW_ARGS(MemTag::Default, AtlasImage, resolution, resolution));
+		}
 		Array<Vector2i> atlasSizes;
 		atlasSizes.push_back(Vector2i(0, 0));
 		int progress = 0;
@@ -8448,6 +8608,10 @@ struct Atlas
 			// Rasterize chart faces.
 			const uint32_t faceCount = chart->indices.length / 3;
 			for (uint32_t f = 0; f < faceCount; f++) {
+				if ((f & 0xff) == 0 && progressFunc) {
+					if (!progressFunc(ProgressCategory::PackCharts, progress, progressUserData))
+						return false;
+				}
 				Vector2 vertices[3];
 				for (uint32_t v = 0; v < 3; v++)
 					vertices[v] = chart->vertices[chart->indices[f * 3 + v]];
@@ -8503,6 +8667,16 @@ struct Atlas
 			int best_x = 0, best_y = 0;
 			int best_cw = 0, best_ch = 0;
 			int best_r = 0;
+			if (useSkylineLayout) {
+				const SkylinePlacement &placement = skylinePlacements[c];
+				best_x = placement.x;
+				best_y = placement.y;
+				best_cw = chartImageToPack->width();
+				best_ch = chartImageToPack->height();
+				best_r = placement.r;
+				if (best_r != 0)
+					swap(best_cw, best_ch);
+			} else {
 			for (;;)
 			{
 #if XA_DEBUG
@@ -8525,6 +8699,10 @@ struct Atlas
 				const bool foundLocation = findChartLocation(options, chartStartPositions[currentAtlas], m_bitImages[currentAtlas], chartImageToPack, chartImageToPackRotated, atlasSizes[currentAtlas].x, atlasSizes[currentAtlas].y, &best_x, &best_y, &best_cw, &best_ch, &best_r, maxResolution);
 				XA_PROFILE_END(packChartsFindLocation)
 				XA_DEBUG_ASSERT(!(firstChartInBitImage && !foundLocation)); // Chart doesn't fit in an empty, newly allocated bitImage. Shouldn't happen, since charts are resized if they are too big to fit in the atlas.
+				if (progressFunc) {
+					if (!progressFunc(ProgressCategory::PackCharts, progress, progressUserData))
+						return false;
+				}
 				if (maxResolution == 0) {
 					XA_DEBUG_ASSERT(foundLocation); // The atlas isn't limited to a fixed resolution, a chart location should be found on the first attempt.
 					break;
@@ -8533,6 +8711,7 @@ struct Atlas
 					break;
 				// Chart doesn't fit in the current bitImage, try the next one.
 				currentAtlas++;
+			}
 			}
 			// Update brute force start location.
 			if (options.bruteForce) {

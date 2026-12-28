@@ -188,6 +188,9 @@ struct ChartOptions
 	uint32_t maxIterations = 1; // Number of iterations of the chart growing and seeding phases. Higher values result in better charts.
 
 	bool useInputMeshUvs = false; // Use MeshDecl::vertexUvData for charts.
+	// Use input UVs only as chart seams and geometrically parameterize the charts. This keeps
+	// texture-UV scale and anisotropy from determining lightmap-style output texel density.
+	bool parameterizeInputMeshUvs = false;
 	bool fixWinding = false; // Enforce consistent texture coordinate winding.
 };
 

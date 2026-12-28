@@ -16,6 +16,7 @@
 #include "core/TournamentFile.h"
 #include "audio/AudioPlayer.h"
 #include "audio/AudioStreamPlayer.h"
+#include "bake/BakeRuntime.h"
 #include "core/AttractCapture.h"
 #include "core/editablereg.h"
 #include "core/VPApp.h"
@@ -1172,6 +1173,11 @@ Player::~Player()
 {
    assert(g_pplayer == this && g_pplayer->m_closing != CS_CLOSED);
    persistedPlayerCursorVisible = SDL_CursorVisible();
+
+   // Cancellation is asynchronous: signal it before the lengthier teardown so UV generation and
+   // in-progress bake rows can start unwinding while capture/UI/plugins are released.
+   if (m_renderer != nullptr && m_renderer->GetBakeRuntime() != nullptr)
+      m_renderer->GetBakeRuntime()->CancelInFlight();
 
    // A cancelled media capture may have screenshots in flight (render thread, worker pool): they would write files after the capture
    // cleanup and call back into the capture and its progress screen while destroyed

@@ -605,11 +605,11 @@ void GameSession::BakeStaticLighting(Player &host)
       if (status.state == BakeRuntime::State::Complete || status.state == BakeRuntime::State::Error || status.state == BakeRuntime::State::Idle)
          break;
 
-      const float bakeProgress = status.state == BakeRuntime::State::Preparing ? 0.f : clamp(status.progress, 0.f, 1.f);
+      const float bakeProgress = clamp(status.progress, 0.f, 1.f);
       if (progressStart < 95.f)
          host.m_loadProgress->SetProgress("Baking Static Lighting..."s, progressStart + (95.f - progressStart) * bakeProgress);
       if (status.state == BakeRuntime::State::Preparing)
-         phase = "Preparing static lighting bake"s;
+         phase = "Preparing static lighting bake ("s + std::to_string(static_cast<int>(status.progress * 100.f + 0.5f)) + "%)"s;
       else
          phase = "Baking static lighting ("s + std::to_string(static_cast<int>(status.progress * 100.f + 0.5f)) + "%)"s;
       host.m_startupLoadingPhase = phase;

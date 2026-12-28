@@ -11,7 +11,14 @@ struct BakeUvOptions
 {
    float texelsPerUnit = 0.25f; // 1 texel per 4 VP units
    uint32_t padding = 2;
-   bool blockAlign = true;
+   // The bake atlas is never block compressed; alignment only inflates chart placement, wasting
+   // space and forcing a lower texel density to fit the dimension budget.
+   bool blockAlign = false;
+   // When non-zero, packing is retried with a reduced texel density (at most maxAttempts times)
+   // until the atlas fits this dimension. Chart computation is density-independent, so retries
+   // only repeat the much cheaper packing step.
+   uint32_t maxDimension = 0;
+   int maxAttempts = 5;
 };
 
 struct BakeUvVertex
@@ -57,6 +64,7 @@ struct BakeUvLayout
 namespace BakeUV
 {
 
-BakeUvLayout Generate(const BakeScene &scene, const BakeUvOptions &options = BakeUvOptions());
+BakeUvLayout Generate(
+   const BakeScene &scene, const BakeUvOptions &options = BakeUvOptions(), const std::shared_ptr<std::atomic<bool>> &cancel = nullptr, std::atomic<float> *progress = nullptr);
 
 } // namespace BakeUV

@@ -1277,6 +1277,12 @@
     </ClCompile>
     <ClCompile Include="$(SolutionDir)/../../third-party/include/xatlas/xatlas.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <GenerateXMLDocumentationFiles>false</GenerateXMLDocumentationFiles>
+      <!-- xatlas is algorithmically expensive and upstream explicitly warns that Debug severely degrades it.
+           Keep this self-contained vendored translation unit optimized even in Debug builds. -->
+      <Optimization>MaxSpeed</Optimization>
+      <BasicRuntimeChecks>Default</BasicRuntimeChecks>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

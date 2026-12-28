@@ -683,6 +683,16 @@ if(RENDERER STREQUAL "BGFX")
    list(APPEND VPX_SOURCES ${VPX_BGFX_SOURCES})
 endif()
 
+# xatlas warns that unoptimized Debug builds severely degrade its performance. Keep only this
+# self-contained vendored translation unit optimized; application code remains debuggable.
+if(MSVC)
+   set_property(SOURCE third-party/include/xatlas/xatlas.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:/O2>" "$<$<CONFIG:Debug>:/RTC->")
+   set_property(SOURCE third-party/include/xatlas/xatlas.cpp APPEND PROPERTY COMPILE_DEFINITIONS "$<$<CONFIG:Debug>:NDEBUG>")
+else()
+   set_property(SOURCE third-party/include/xatlas/xatlas.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+   set_property(SOURCE third-party/include/xatlas/xatlas.cpp APPEND PROPERTY COMPILE_DEFINITIONS "$<$<CONFIG:Debug>:NDEBUG>")
+endif()
+
 # GCC crashes (internal compiler error, loop if-conversion pass) on VPZFolderWatcher::UpdatePart with LTO: compile it without
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
    set_property(SOURCE src/ui/live/editor/VPZFolderWatcher.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-lto)

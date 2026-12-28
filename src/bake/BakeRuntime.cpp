@@ -102,6 +102,7 @@ struct BakeRuntime::PreparedData
    double prepareSeconds = 0.0;
    bool success = false;
    string error;
+   std::atomic<float> prepareProgress { 0.f };
    std::atomic<bool> done { false };
 };
 
@@ -191,17 +192,10 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    BakeUvOptions uvOptions;
    uvOptions.texelsPerUnit = 0.25f;
    uvOptions.padding = 2;
-   BakeUvLayout uv;
-   for (int attempt = 0; attempt < 4; attempt++)
-   {
-      uv = BakeUV::Generate(*prepared->scene, uvOptions);
-      if (!uv.success)
-         break;
-      if (max(uv.width, uv.height) <= kAtlasMaxDimension)
-         break;
-      const float scale = static_cast<float>(kAtlasMaxDimension) * 0.9f / static_cast<float>(max(uv.width, uv.height));
-      uvOptions.texelsPerUnit *= clamp(scale, 0.35f, 0.9f);
-   }
+   uvOptions.maxDimension = kAtlasMaxDimension;
+   // Density retries happen inside UV generation: chart computation is density-independent and
+   // dominates the cost, so only the cheap packing step is repeated there.
+   BakeUvLayout uv = BakeUV::Generate(*prepared->scene, uvOptions, cancel, &prepared->prepareProgress);
 
    if (!uv.success)
    {
@@ -218,6 +212,12 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       return;
    }
 
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   prepared->prepareProgress.store(0.76f, std::memory_order_relaxed);
    prepared->uv = std::move(uv);
    prepared->surface = BakeSurface::RasterizeReceivers(prepared->uv);
    if (!prepared->surface.success)
@@ -239,6 +239,12 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       return;
    }
 
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   prepared->prepareProgress.store(0.84f, std::memory_order_relaxed);
    prepared->uvRgb = BakeSurface::CreateUvDiagnosticRGB(prepared->uv, prepared->surface);
    prepared->gpuVertices.reserve(prepared->uv.vertices.size());
    const float invWidth = prepared->uv.width != 0 ? 1.f / static_cast<float>(prepared->uv.width) : 0.f;
@@ -286,12 +292,25 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       }
    }
 
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   prepared->prepareProgress.store(0.90f, std::memory_order_relaxed);
    prepared->bvh = std::make_unique<BakeBvh>(prepared->scene->vertices, prepared->scene->indices);
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   prepared->prepareProgress.store(0.96f, std::memory_order_relaxed);
 #if defined(ENABLE_BGFX)
    if (prepared->useGpu)
       prepared->gpuScene = BakeGpuScene::Pack(*prepared->scene, prepared->surface, *prepared->bvh);
 #endif
    prepared->receiverTexelCount = receiverTexels;
+   prepared->prepareProgress.store(1.f, std::memory_order_relaxed);
    prepared->success = true;
    prepared->prepareSeconds = SecondsSince(prepareStart);
    prepared->done.store(true, std::memory_order_release);
@@ -603,10 +622,15 @@ BakeRuntime::~BakeRuntime()
    m_pool.reset();
 }
 
-void BakeRuntime::Invalidate()
+void BakeRuntime::CancelInFlight()
 {
    if (m_cancel)
       m_cancel->store(true, std::memory_order_release);
+}
+
+void BakeRuntime::Invalidate()
+{
+   CancelInFlight();
    m_cancel = nullptr;
    m_prepared = nullptr;
    m_work = nullptr;
@@ -714,6 +738,8 @@ void BakeRuntime::PublishPreparedData()
       m_status.error = m_prepared->error;
       m_status.extractionSeconds = m_prepared->extractionSeconds;
       m_status.prepareSeconds = m_prepared->prepareSeconds;
+      if (!m_prepared->error.empty())
+         PLOGW << "Bake preparation failed after " << m_prepared->prepareSeconds << " s: " << m_prepared->error;
       return;
    }
 
@@ -963,6 +989,11 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
    case State::Preparing:
       if (m_prepared != nullptr && m_prepared->done.load(std::memory_order_acquire))
          PublishPreparedData();
+      else if (m_prepared != nullptr)
+      {
+         const std::lock_guard lock(m_statusMutex);
+         m_status.progress = clamp(m_prepared->prepareProgress.load(std::memory_order_relaxed), 0.f, 1.f);
+      }
       break;
    case State::Baking:
       if (m_work == nullptr)
