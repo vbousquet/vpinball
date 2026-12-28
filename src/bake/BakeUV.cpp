@@ -159,10 +159,7 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
    if (!addFailed)
    {
       xatlas::ChartOptions chartOptions;
-      // Imported parts usually carry meaningful UV islands. Respecting their seams keeps closely
-      // welded high-density meshes from growing very large unified charts, which is both faster
-      // and a better match for the authored texture-space discontinuities.
-      chartOptions.useInputMeshUvs = true;
+      chartOptions.useInputMeshUvs = options.useInputMeshUvs;
       // Texture UVs are only seams for the bake chart generator. They frequently use arbitrary
       // scales, mirroring or extreme anisotropy; preserving their exact parameterization would
       // make bake texel density non-uniform and produce very sparse chart images.

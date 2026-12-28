@@ -866,6 +866,34 @@ TEST_CASE("Bake environment full bake does not self occlude an open receiver")
    CHECK(meanBentZ / static_cast<double>(coveredTexels) > 0.95);
 }
 
+
+TEST_CASE("Bake UV generation keeps the requested texel density when the atlas fits")
+{
+   CComObject<PinTable> *tableObj = nullptr;
+   CComObject<PinTable>::CreateInstance(&tableObj);
+   PinTable *const table = tableObj;
+   table->AddRef();
+   TestFileFeedback feedback;
+   REQUIRE(SUCCEEDED(table->LoadGameFromFilename(GetAssetPath() / "test000-default-table.vpx", feedback)));
+   const std::unique_ptr<BakeScene> scene = BakeScene::Extract(table);
+   REQUIRE(scene != nullptr);
+
+   BakeUvOptions uvOptions;
+   uvOptions.texelsPerUnit = 0.25f;
+   uvOptions.padding = 2;
+   uvOptions.maxDimension = 4096;
+   const BakeUvLayout uv = BakeUV::Generate(*scene, uvOptions);
+   REQUIRE_MESSAGE(uv.success, uv.error);
+   // Density stability: a table whose atlas fits the dimension budget must bake at the full
+   // requested density, without the reduction retry kicking in.
+   CHECK(uv.texelsPerUnit == doctest::Approx(0.25f));
+   // Geometric charting must not fragment the way input texture UV seams did (this table
+   // produced over 22000 charts when input UV islands were forced as chart boundaries).
+   CHECK(uv.chartCount < 15000);
+   MESSAGE("default table: density=", uv.texelsPerUnit, " charts=", uv.chartCount, " atlas=", uv.width, "x", uv.height, " util=", uv.utilization);
+   table->Release();
+}
+
 TEST_CASE("Bake scene extraction")
 {
    PinTable *const table = CreateTestTable();

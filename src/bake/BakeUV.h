@@ -19,6 +19,14 @@ struct BakeUvOptions
    // only repeat the much cheaper packing step.
    uint32_t maxDimension = 0;
    int maxAttempts = 5;
+   // Chart generation control (xatlas ChartOptions). When true, charts are forced to split along
+   // the authored texture UV seams; those seams exist for tiling base textures and usually have
+   // nothing to do with lighting continuity, so respecting them fragments the bake atlas into
+   // many micro-charts whose fixed padding borders dominate the atlas area and force the density
+   // reduction retries. Geometric charting (false) merges along shape continuity instead, which
+   // halves the waste on dense tables and gives better lightmap seams, at the price of the more
+   // expensive xatlas chart analysis.
+   bool useInputMeshUvs = false;
 };
 
 struct BakeUvVertex

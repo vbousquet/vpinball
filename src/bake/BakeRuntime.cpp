@@ -21,7 +21,13 @@ namespace
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kAtlasMaxDimension = 2048;
+// Atlas dimension budget. Bake texel density is meant to be stable in world units across tables,
+// so the atlas must grow with the receiver surface instead of the density shrinking: at the fixed
+// 0.25 texels/unit a dense table needs roughly 2500x2100 texels, and reducing density to fit a
+// smaller budget makes the bake visibly blurrier than on simpler tables. The atlas-sized GPU
+// textures scale with the atlas actually produced, so the budget only costs memory when content
+// needs it; density reduction retries in BakeUV remain the last resort for truly extreme content.
+constexpr uint32_t kAtlasMaxDimension = 4096;
 constexpr uint32_t kHemisphereSamples = 64;
 constexpr uint32_t kSamplesPerChunk = 8;
 constexpr uint32_t kSampleChunks = kHemisphereSamples / kSamplesPerChunk;
@@ -813,8 +819,8 @@ void BakeRuntime::PublishPreparedData()
       m_pendingRenderMeshes.push_back(std::move(entry));
    }
 
-   PLOGI << "Bake preparation: " << width << 'x' << height << " atlas, utilization " << m_prepared->uv.utilization << ", " << m_prepared->uv.vertices.size() << " GPU vertices in "
-         << m_prepared->prepareSeconds * 1000.0 << " ms";
+   PLOGI << "Bake preparation: " << width << 'x' << height << " atlas, utilization " << m_prepared->uv.utilization << ", density " << m_prepared->uv.texelsPerUnit << " texels/unit, "
+         << m_prepared->uv.vertices.size() << " GPU vertices in " << m_prepared->prepareSeconds * 1000.0 << " ms";
    StartBake();
 }
 
