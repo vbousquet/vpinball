@@ -1641,13 +1641,13 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
 
 #if defined(ENABLE_BGFX)
 // Builds the Forward+ light list: a world-space XY cluster grid over the table bounds, packed into a RGBA32F
-// texture (256x32 texels): [0,512) light records ((pos,range) then (radiance,bake light id + 1)), [512,1024) grid cells
-// (start,count), [1024,+) the light index list. The upload runs inside RenderFrame::Execute through a
-// begin-of-frame command so it lands on the render thread.
+// texture (256x32 texels): [0,768) light records ((pos,range), (radiance,bake light id + 1), then (emitter radius)),
+// [768,1280) grid cells (start,count), [1280,+) the light index list. The upload runs inside RenderFrame::Execute
+// through a begin-of-frame command so it lands on the render thread.
 void Renderer::BuildPBRLightList()
 {
    constexpr int texW = 256, texH = 32;
-   constexpr int maxLights = 256, gridBase = 512, indexBase = 1024;
+   constexpr int maxLights = 256, gridBase = 768, indexBase = 1280;
    constexpr int maxIndices = texW * texH - indexBase, maxPerCell = 16;
 
    // Cell size adapts to the table bounds (>= 64 units) so any playfield fits the fixed 32x16 grid capacity
@@ -1667,6 +1667,7 @@ void Renderer::BuildPBRLightList()
    {
       Vertex3Ds pos;
       float range;
+      float emitterRadius;
       vec4 radiance;
       int index;
    };
@@ -1698,6 +1699,7 @@ void Renderer::BuildPBRLightList()
       const Matrix3D spaceTransform = m_table->GetSceneLayout().GetSpaceToPlayfieldTransform(light->GetReferenceSpace()).m_transform;
       e.pos = spaceTransform * Vertex3Ds(light->m_d.m_vCenter.x, light->m_d.m_vCenter.y, light->GetCurrentHeight());
       e.range = max(light->m_d.m_falloff, 1.f);
+      e.emitterRadius = light->GetLightRadius();
       const float radiance = light->m_currentIntensity * intensityToLinear;
       const int bakeIndex = m_bakeRuntime != nullptr ? m_bakeRuntime->GetBakeLightIndex(light, &e.pos) : -1;
       e.radiance = vec4(tint.x * radiance, tint.y * radiance, tint.z * radiance, bakeIndex >= 0 ? static_cast<float>(bakeIndex + 1) : 0.f);
@@ -1730,7 +1732,7 @@ void Renderer::BuildPBRLightList()
    for (int i = 0; i < lightCount; i++)
    {
       const LightEntry& e = entries[i];
-      float* const rec = texData.data() + i * 8;
+      float* const rec = texData.data() + i * 12;
       rec[0] = e.pos.x;
       rec[1] = e.pos.y;
       rec[2] = e.pos.z;
@@ -1739,6 +1741,7 @@ void Renderer::BuildPBRLightList()
       rec[5] = e.radiance.y;
       rec[6] = e.radiance.z;
       rec[7] = e.radiance.w;
+      rec[8] = e.emitterRadius;
       const int x0 = clamp(static_cast<int>(floorf((e.pos.x - e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
       const int x1 = clamp(static_cast<int>(floorf((e.pos.x + e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
       const int y0 = clamp(static_cast<int>(floorf((e.pos.y - e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);

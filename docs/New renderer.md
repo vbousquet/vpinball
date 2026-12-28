@@ -38,12 +38,12 @@ Implement the clean portion of the depth-prepass PBR prototype:
 - **Renderer**
   - BGFX-only PBR path, enabled by `Player_PBR` and requiring compute-capable hardware.
   - PBR materials use dedicated textured/untextured, opaque/alpha-tested/transparent shader variants.
-  - Shading includes base color, tangent-space normal maps, packed ORM factors, emission, environment diffuse irradiance, environment specular through the split-sum approximation, and GGX direct lighting.
+  - Shading includes base color, tangent-space normal maps, packed ORM factors, emission, environment diffuse irradiance, environment specular through the split-sum approximation, and half-vector GGX direct lighting.
   - Transparent PBR parts use premultiplied output and `ONE/INVSRC_ALPHA` blending.
   - PBR materials are always rendered dynamically because their lighting state cannot be frozen in the static prepass.
   - PBR lights do not draw a legacy insert/halo surface; they feed the Forward+ light list.
-  - The Forward+ list is CPU-packed per frame into a 256×32 RGBA32F texture: up to 256 lights over an adaptive world-space XY grid of up to 32×16 cells and 16 lights per cell. Light color, animated intensity, fading state, incandescent tint, height, and falloff are evaluated per frame.
-  - Direct attenuation is windowed inverse-square with a smooth cutoff at the authored falloff range.
+  - The Forward+ list is CPU-packed per frame into a 256×32 RGBA32F texture: up to 256 lights over an adaptive world-space XY grid of up to 32×16 cells and 16 lights per cell. Each light uses three texels carrying position/range, radiance/bake index, and spherical emitter radius. Light color, animated intensity, fading state, incandescent tint, height, falloff, and emitter radius are evaluated per frame.
+  - Direct attenuation is windowed inverse-square with a smooth cutoff at the authored falloff range. Direct specular treats PBR lights as spherical emitters using Karis/UE-style representative-point evaluation and spherical-area energy normalization rather than collapsing them to point highlights; diffuse transmission/absorption keeps the center-light approximation.
 
 - **Converted assets**
   - Stock folder packs: `blankTable.vpz`, `strippedTable.vpz`, `exampleTable.vpz`, and `lightSeqTable.vpz`.
@@ -232,3 +232,4 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - 2026-12-26: step 4 slot selection refined: quantized-white visibility is no longer written to bake slots; lower-ranked occluded candidates backfill those slots within the original worst-case per-texel visibility-ray budget, and inspection text now distinguishes missing occlusion records from geometrically outside-influence texels.
 - 2026-12-26: step 4 direct-light baking ported to BGFX GPU compute: shared GPU BVH/transmission kernels, spectral occluder textures, exact light-selection/budget rules, row-chunked direct dispatches, readback/postprocess integration, CPU fallback coherence, render diagnostics, and cross-backend shader compilation were added.
 - 2026-12-27: initial play-session bakes moved into the final PREPARING startup step after script initialization/session suspension, with loading-frame pumping for GPU progress, startup progress feedback, a render-stall fallback, and end-to-end regression coverage that the bake is already complete when gameplay frames begin.
+- 2026-12-28: Forward+ PBR light packing extended to carry authored emitter radius, and direct specular changed to representative-point spherical-area evaluation with energy normalization and partial-emitter horizon handling.

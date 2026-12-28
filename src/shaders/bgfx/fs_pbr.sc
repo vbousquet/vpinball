@@ -167,9 +167,9 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
 
 // Forward+ clustered direct lighting. The CPU builds a world-space XY grid over the table bounds each
 // frame and packs it into tex_pbr_lights (RGBA32F, 256 texels wide, texel fetch):
-// [0,512)    light records, 2 texels each: (pos.xyz, range) then (radiance.rgb, bake light id + 1)
-// [512,1024) grid cells: (start, count) into the index list
-// [1024,+)   light index list
+// [0,768)    light records, 3 texels each: (pos.xyz, range), (radiance.rgb, bake light id + 1), then (emitter radius)
+// [768,1280) grid cells: (start, count) into the index list
+// [1280,+)   light index list
 // World-space evaluation (v_tablePos): view independent, a single grid serves both stereo eyes.
 vec4 pbr_light_texel(const int idx)
 {
@@ -199,7 +199,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    specOut = vec3_splat(0.0);
    const vec2 cellf = clamp((wPos.xy - pbrLightGrid.xy) * pbrLightGrid.z, vec2_splat(0.0),
       vec2(pbrLightGrid.w - 1.0, pbrLightGrid2.x - 1.0));
-   const vec4 cell = pbr_light_texel(512 + int(cellf.y) * int(pbrLightGrid.w) + int(cellf.x));
+   const vec4 cell = pbr_light_texel(768 + int(cellf.y) * int(pbrLightGrid.w) + int(cellf.x));
    const int start = int(cell.x);
    const int count = min(int(cell.y), 16);
    const float a = roughness * roughness;
@@ -208,9 +208,10 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    vec3 acc = vec3_splat(0.0);
    for (int i = 0; i < count; i++)
    {
-      const int li = int(pbr_light_texel(1024 + start + i).x);
-      const vec4 lPos = pbr_light_texel(li * 2);
-      const vec4 lRad = pbr_light_texel(li * 2 + 1);
+      const int li = int(pbr_light_texel(1280 + start + i).x);
+      const vec4 lPos = pbr_light_texel(li * 3);
+      const vec4 lRad = pbr_light_texel(li * 3 + 1);
+      const vec4 lShape = pbr_light_texel(li * 3 + 2);
       const vec3 lCol = lRad.rgb;
       const vec3 dl = lPos.xyz - wPos;
       const float dist2 = dot(dl, dl);
@@ -223,31 +224,53 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       // Thin surface translucency (printed plastics): a light behind the surface transmits through it, see below
       const float NdotLraw = dot(wN, l);
       const float NdotL = saturate(NdotLraw);
-      if (NdotL <= 0.0 && (NdotLraw >= 0.0 || transmission <= 0.0))
+      // Diffuse transmission/absorption uses the center direction. Specular reflection instead uses Karis'
+      // representative point on the spherical emitter: the point closest to the surface reflection ray.
+      // This preserves the authored emitter size instead of collapsing every bulb to a circular point highlight.
+      const vec3 hDiffuse = normalize(l + wV);
+      const float VdotHDiffuse = saturate(dot(wV, hDiffuse));
+      const vec3 FDiffuse = F0 + (vec3_splat(1.0) - F0) * pow(1.0 - VdotHDiffuse, 5.0);
+      const vec3 R = reflect(-wV, wN);
+      const vec3 centerToRay = dot(dl, R) * R - dl;
+      const float closestScale = saturate(lShape.x / max(length(centerToRay), 1e-5));
+      const vec3 closestPoint = dl + centerToRay * closestScale;
+      const float distSpec2 = max(dot(closestPoint, closestPoint), 1e-8);
+      const vec3 lSpec = closestPoint * inversesqrt(distSpec2);
+      const float NdotLSpecRaw = dot(wN, lSpec);
+      const float NdotLSpec = saturate(NdotLSpecRaw);
+      // A finite emitter can contribute specularly even when its center is below the shading horizon.
+      if (NdotLraw <= 0.0 && transmission <= 0.0 && NdotLSpecRaw <= 0.0)
          continue;
       // The geometric normal wNg (no normal map) decides the side of the surface a light is on. An opaque surface
-      // without transmission gets nothing from a light behind it, however the shading normal leans (faded over ~3 deg
+      // without transmission gets no diffuse light from behind it, however the shading normal leans (faded over ~3 deg
       // so no terminator seam shows). See-through and transmissive surfaces keep the light from behind.
       const float gNdotLraw = dot(wNg, l);
       const float gFade = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLraw * 20.0);
-      if (gFade <= 0.0)
-         continue;
-      const vec3 h = normalize(l + wV);
+      const vec3 h = normalize(lSpec + wV);
       const float NdotH = saturate(dot(wN, h));
       const float VdotH = saturate(dot(wV, h));
-      // GGX D + Schlick F + height-correlated Smith visibility (already includes the 1/(4 NdotL NdotV) term)
+      // GGX D + Schlick F + height-correlated Smith visibility (already includes the 1/(4 NdotL NdotV) term).
+      // The representative point itself reshapes the highlight, so the material distribution keeps its original
+      // width. Moving the light origin increases the covered solid angle; compensate with Unreal's spherical-area
+      // energy normalization (a2 / widenedA2) instead of making the material itself rougher.
+      const float sinAlpha = saturate(lShape.x * inversesqrt(distSpec2) * (1.0 - a));
+      const float widenedA2 = a2 + 0.25 * sinAlpha * (3.0 * a + sinAlpha) / (VdotH + 0.001);
+      const float sphereEnergy = a2 / max(widenedA2, 1e-6);
       const float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
-      const float D = a2 / (PI * denom * denom);
+      const float D = sphereEnergy * a2 / (PI * denom * denom);
       const vec3 F = F0 + (vec3_splat(1.0) - F0) * pow(1.0 - VdotH, 5.0);
-      const float gv = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
-      const float gl = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
+      const float gv = NdotLSpec * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
+      const float gl = NdotV * sqrt(NdotLSpec * NdotLSpec * (1.0 - a2) + a2);
       const float G = 0.5 / max(gv + gl, 1e-6);
       vec3 bakedVisibility = vec3_splat(1.0);
       #ifdef BAKE_UV
          bakedVisibility = pbr_baked_light_visibility(lRad.a, bakeLightWeight, bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11, bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);
       #endif
       const vec3 light = lCol * (x * x / dist2) * bakedVisibility;
-      const vec3 spec = D * F * G * light * NdotL * step(0.0, NdotLraw);
+      // A partly visible emitter must not be culled merely because its center sits below the geometric horizon.
+      const float gNdotLSpecRaw = dot(wNg, lSpec);
+      const float gFadeSpec = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLSpecRaw * 20.0);
+      const vec3 spec = gFadeSpec * D * F * G * light * NdotLSpec * step(0.0, NdotLSpecRaw);
       // Thin surface translucency: the transmitted fraction of the light arriving on the far side leaves this side
       // diffusely, filtered by the surface colour (printed ink: dark ink passes little, white flood glows). Light ink
       // scatters wider through a wrapped lobe. Clear plastics additionally show a view-dependent transmission cone
@@ -260,8 +283,8 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
          const float lobe = pow(saturate(dot(wV, l2)), exp2(mix(12.0, 2.0, roughness)));
          transmitted = transmission * saturate((wrap - NdotLraw) / (1.0 + wrap) + lobe * (1.0 - roughness));
       }
-      acc += gFade * (diffuse * ((vec3_splat(1.0) - F) * NdotL + transmitted) * (1.0 / PI)) * light;
-      specOut += gFade * spec;
+      acc += gFade * (diffuse * ((vec3_splat(1.0) - FDiffuse) * NdotL + transmitted) * (1.0 / PI)) * light;
+      specOut += spec;
    }
    return acc;
 }
