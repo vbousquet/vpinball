@@ -39,6 +39,7 @@ Implement the clean portion of the depth-prepass PBR prototype:
   - BGFX-only PBR path, enabled by `Player_PBR` and requiring compute-capable hardware.
   - PBR materials use dedicated textured/untextured, opaque/alpha-tested/transparent shader variants.
   - Shading includes base color, tangent-space normal maps, packed ORM factors, emission, environment diffuse irradiance, environment specular through the split-sum approximation, and half-vector GGX direct lighting.
+  - Specular anti-aliasing widens the GGX lobe by the normal variance integrated over the pixel footprint (Toksvig-style, in alpha space): the shortening of the filtered normal map sample measures the texture normal distribution whatever the texel/pixel ratio, and screen-space derivatives of the shading normal add geometric curvature and unaveraged detail. Without it, high-frequency normal maps on smooth metals alias into per-pixel white glitter instead of reading as a broad sheen.
   - Transparent PBR parts use premultiplied output and `ONE/INVSRC_ALPHA` blending.
   - PBR materials are always rendered dynamically because their lighting state cannot be frozen in the static prepass.
   - PBR lights do not draw a legacy insert/halo surface; they feed the Forward+ light list.

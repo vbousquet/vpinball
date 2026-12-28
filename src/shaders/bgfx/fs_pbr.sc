@@ -104,13 +104,19 @@ uniform vec4 pbrLightGrid2; // x: cell count y, y: light count
 
 #include "ball_shadows.sh"
 
-vec3 pbr_normal_map(const vec3 N, const vec3 pos, const vec2 uv)
+vec3 pbr_normal_map(const vec3 N, const vec3 pos, const vec2 uv, out float filteredLen)
 {
    vec3 tn;
    if (noMipMaps)
       tn = texNoLod(tex_base_normalmap, uv).xyz * (255./127.) - (128./127.);
    else
       tn = texture2D(tex_base_normalmap, uv).xyz * (255./127.) - (128./127.);
+
+   // Length of the filtered sample before renormalization: linear filtering and mipmapping average the
+   // microfacet directions, so the shortening directly measures the normal variance inside the pixel
+   // footprint (Toksvig). Note that unnormalized texel storage also shortens single-texel samples, so
+   // this measure slightly overestimates variance at magnification for such content.
+   filteredLen = length(tn);
 
    // PBR normal maps are always tangent space
    return normalize(mul(TBN_trafo(N, pos, uv), tn).xyz);
@@ -326,7 +332,7 @@ void main() {
          orm = texture2D(tex_pbr_orm, v_texcoord0);
    }
    const float metallic = saturate(orm.z * pbrMetallicFactor);
-   const float roughness = clamp(orm.y * pbrRoughnessFactor, 0.045, 1.0);
+   float roughness = clamp(orm.y * pbrRoughnessFactor, 0.045, 1.0);
    float occlusion = saturate(orm.x * pbrOcclusionFactor);
    const float transmission = pbrTransmission * orm.w;
    #ifdef BAKE_UV
@@ -344,11 +350,28 @@ void main() {
    // Shading normal (the normal map may be bound on untextured PBR materials too, hence not guarded by TEX)
    const vec3 V = -normalize(v_worldPos);
    vec3 N = normalize(v_normal);
+   float normalMapLen = 1.0;
    BRANCH if (doNormalMapping)
-      N = pbr_normal_map(N, v_worldPos, v_texcoord0);
+      N = pbr_normal_map(N, v_worldPos, v_texcoord0, normalMapLen);
    // Flip normal in case of backside lighting (same as legacy shading)
    if (dot(N, V) < 0.0)
       N = -N;
+
+   // Specular anti-aliasing: normals varying inside the pixel footprint (a minified high-frequency normal
+   // map, but also geometric curvature) integrate a distribution of microfacet directions whose aggregate
+   // response is a widened lobe, not one sharp highlight per pixel. Shading with a single sampled normal
+   // instead aliases into per-pixel glitter. Two complementary variance estimators are combined in GGX
+   // alpha space (Toksvig-style widening): the shortening of the filtered normal map sample measures the
+   // texture normal distribution integrated over the footprint whatever the texel/pixel ratio, while the
+   // screen-space derivatives of the shading normal capture geometric curvature and unaveraged detail
+   // (Kaplanyan/Filament-style geometric specular AA).
+   const vec3 dNx = dFdx(N);
+   const vec3 dNy = dFdy(N);
+   const float texVariance = max(1.0 - normalMapLen, 0.0);
+   const float geoVariance = 0.15 * (dot(dNx, dNx) + dot(dNy, dNy));
+   const float alpha2 = roughness * roughness;
+   const float widenedAlpha = sqrt(alpha2 * alpha2 + texVariance + geoVariance);
+   roughness = clamp(sqrt(widenedAlpha), 0.045, 1.0);
    // Geometric normal (no normal map), facing the viewer: it tells which side of the surface a direct light is on
    vec3 Ng = normalize(v_normal);
    if (dot(Ng, V) < 0.0)
