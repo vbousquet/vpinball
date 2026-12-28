@@ -56,6 +56,7 @@ public:
       uint64_t bakedLightTexels = 0;
       uint64_t truncatedLightTexels = 0;
       uint32_t bakedLightCount = 0;
+      uint32_t invalidVertexCount = 0; // Degenerate/invalid input vertices excluded from the bake (see BakeUvLayout)
       std::shared_ptr<const vector<string>> bakedLightNames = std::make_shared<const vector<string>>();
       double extractionSeconds = 0.0;
       double prepareSeconds = 0.0;

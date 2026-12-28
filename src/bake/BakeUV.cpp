@@ -243,6 +243,7 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
          result.meshes.push_back(std::move(outMesh));
 
          result.vertices.reserve(result.vertices.size() + mesh.vertexCount);
+         uint32_t meshInvalidVertices = 0;
          for (uint32_t i = 0; i < mesh.vertexCount; i++)
          {
             const xatlas::Vertex &vertex = mesh.vertexArray[i];
@@ -258,13 +259,24 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
             out.v = vertex.uv[1];
             out.sourceVertex = input.compactToScene[vertex.xref];
             out.chartIndex = vertex.chartIndex;
-            if (vertex.atlasIndex != 0)
+            if (vertex.atlasIndex > 0)
             {
-               result.error = std::format("xatlas vertex of '{}' is outside the shared bake atlas", input.name);
+               result.error = std::format("xatlas vertex of '{}' was packed into a sub-atlas instead of the shared bake atlas", input.name);
                xatlas::Destroy(atlas);
                return result;
             }
+            // xatlas excludes faces it considers invalid (degenerate indices, zero-length edges, zero-area
+            // triangles, NaN positions/normals/UVs) from charting and emits their vertices outside any chart
+            // with a zero UV. These faces rasterize nothing, so tolerating them only drops geometrically
+            // invisible content from the bake instead of failing the whole atlas for one defective input mesh.
+            if (vertex.atlasIndex < 0)
+               meshInvalidVertices++;
             result.vertices.push_back(out);
+         }
+         if (meshInvalidVertices != 0)
+         {
+            result.invalidVertexCount += meshInvalidVertices;
+            PLOGW << "Bake UV: " << meshInvalidVertices << " vertices of '" << input.name << "' belong to degenerate or invalid triangles excluded from the bake";
          }
 
          result.indices.reserve(result.indices.size() + mesh.indexCount);

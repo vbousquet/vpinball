@@ -52,6 +52,11 @@ struct BakeUvLayout
    float requestedTexelsPerUnit = 0.f;
    float texelsPerUnit = 0.f;
    float utilization = 0.f;
+   // Vertices xatlas excluded from charting because their faces are invalid (degenerate indices,
+   // zero-length edges, zero-area triangles, NaN attributes). They are tolerated and collapsed
+   // onto the atlas border instead of failing the bake; a non-zero count indicates input geometry
+   // that should ideally be fixed at the source.
+   uint32_t invalidVertexCount = 0;
 
    vector<BakeUvVertex> vertices;
    vector<uint32_t> indices;

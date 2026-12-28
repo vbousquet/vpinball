@@ -679,6 +679,49 @@ TEST_CASE("Bake UV atlas and receiver rasterization")
    CHECK(rgba[dilated + 3] == 40);
 }
 
+TEST_CASE("Bake UV generation tolerates degenerate triangles")
+{
+   BakeScene scene;
+   BakeScene::PartSpan part;
+   part.name = "DegeneratePart";
+   part.type = eItemPrimitive;
+   part.stableKey = 1;
+   part.receiver = true;
+   part.occluder = true;
+   part.firstVertex = 0;
+   part.vertexCount = 5;
+   part.firstIndex = 0;
+   part.indexCount = 9;
+
+   // Valid quad plus a zero-area triangle sharing two of its positions (zero-length edge and
+   // zero surface): xatlas must reject the face, and the bake UV pipeline must tolerate it.
+   scene.vertices.push_back({ -100.f, -100.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f });
+   scene.vertices.push_back({ 100.f, -100.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f });
+   scene.vertices.push_back({ 100.f, 100.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
+   scene.vertices.push_back({ -100.f, 100.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f });
+   scene.vertices.push_back({ -100.f, -100.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f }); // coincident with vertex 0
+   scene.indices.insert(scene.indices.end(), { 0, 1, 2, 0, 2, 3, 0, 4, 1 });
+   scene.triPartIndex.insert(scene.triPartIndex.end(), { 0, 0, 0 });
+   scene.parts.push_back(part);
+
+   BakeUvOptions uvOptions;
+   uvOptions.texelsPerUnit = 1.f;
+   uvOptions.padding = 2;
+   const BakeUvLayout uv = BakeUV::Generate(scene, uvOptions);
+   REQUIRE_MESSAGE(uv.success, uv.error);
+   CHECK(uv.invalidVertexCount == 3);
+   CHECK(uv.width > 0);
+   CHECK(uv.height > 0);
+
+   // The quad must still be charted normally and rasterize receiver texels.
+   const BakeReceiverSurface surface = BakeSurface::RasterizeReceivers(uv);
+   REQUIRE(surface.success);
+   size_t covered = 0;
+   for (const uint8_t c : surface.coverage)
+      covered += c != 0 ? 1 : 0;
+   CHECK(covered > 0);
+}
+
 TEST_CASE("Bake receiver rasterization covers thin triangles conservatively")
 {
    BakeUvLayout uv;

@@ -102,6 +102,8 @@ void RendererInspectionModal::Render()
                static_cast<unsigned long long>(bake.truncatedLightTexels), static_cast<unsigned long long>(bake.directLightRays));
             ImGui::Text("Times: extract %.1fms, prepare %.1fms, bake %.2fs", bake.extractionSeconds * 1000.0, bake.prepareSeconds * 1000.0, bake.bakeSeconds);
             ImGui::Text("AO min/mean/max: %.3f / %.3f / %.3f", bake.minAO, bake.meanAO, bake.maxAO);
+            if (bake.invalidVertexCount != 0)
+               ImGui::TextWrapped("Warning: %u vertices belong to degenerate/invalid triangles and were excluded from the bake", bake.invalidVertexCount);
          }
          if (!bake.error.empty())
             ImGui::TextWrapped("Error: %s", bake.error.c_str());

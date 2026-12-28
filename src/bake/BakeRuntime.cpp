@@ -832,6 +832,7 @@ void BakeRuntime::StartBake()
       m_status.width = m_prepared->uv.width;
       m_status.height = m_prepared->uv.height;
       m_status.utilization = m_prepared->uv.utilization;
+      m_status.invalidVertexCount = m_prepared->uv.invalidVertexCount;
       m_status.extractionSeconds = m_prepared->extractionSeconds;
       m_status.prepareSeconds = m_prepared->prepareSeconds;
       m_status.progress = 0.f;
