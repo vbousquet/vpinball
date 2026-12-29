@@ -557,3 +557,125 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
    scene->stats.lightCount = scene->lights.size();
    return scene;
 }
+
+// Content hashing of the extracted scene, used to classify invalidations. The atlas key covers everything
+// the UV layout depends on: render-space (pre-transform, pose-independent) vertex positions, connectivity,
+// span structure and the per-part scale factors. Rigid moves/rotations leave it unchanged, so the expensive
+// xatlas charting/packing can be reused verbatim. The bake key additionally covers everything the raytracing
+// depends on: playfield-space positions/normals, occlusion-relevant material and texture data, and the light
+// emitter geometry. Shading-only table options (environment scale, exposure, light colors, ...) appear in
+// neither, making invalidations caused by them no-ops.
+// Memory-bandwidth-bound block mixer: vertex arrays dominate the hashed data volume and are
+// contiguous trivially-copyable PODs, so they are mixed as raw 32-byte lanes (4 independent
+// multiply chains keep the pipeline busy) instead of per-value rounds.
+namespace
+{
+struct KeyHasher
+{
+   static constexpr uint64_t kPrime = 0x100000001b3ull;
+   uint64_t a = 0xcbf29ce484222325ull, b = 0x9e3779b97f4a7c15ull, c = 0xc2b2ae3d27d4eb4full, d = 0x165667b19e3779f9ull;
+
+   void Mix(uint64_t v)
+   {
+      a ^= v;
+      a *= kPrime;
+      a ^= a >> 29;
+   }
+   template <typename T> void MixPod(const T &v) { Mix(static_cast<uint64_t>(v)); }
+   void MixBlock(const void *data, size_t bytes)
+   {
+      const uint8_t *p = static_cast<const uint8_t *>(data);
+      while (bytes >= 32)
+      {
+         uint64_t w0, w1, w2, w3;
+         memcpy(&w0, p, 8);
+         memcpy(&w1, p + 8, 8);
+         memcpy(&w2, p + 16, 8);
+         memcpy(&w3, p + 24, 8);
+         a = (a ^ w0) * kPrime;
+         b = (b ^ w1) * kPrime;
+         c = (c ^ w2) * kPrime;
+         d = (d ^ w3) * kPrime;
+         p += 32;
+         bytes -= 32;
+      }
+      while (bytes >= 8)
+      {
+         uint64_t w;
+         memcpy(&w, p, 8);
+         a = (a ^ w) * kPrime;
+         p += 8;
+         bytes -= 8;
+      }
+      if (bytes != 0)
+      {
+         uint64_t w = 0;
+         memcpy(&w, p, bytes);
+         a = (a ^ w) * kPrime;
+      }
+   }
+   template <typename T> void MixVector(const vector<T> &v)
+   {
+      static_assert(std::is_trivially_copyable_v<T>);
+      MixPod(v.size());
+      if (!v.empty())
+         MixBlock(v.data(), v.size() * sizeof(T));
+   }
+   uint64_t Final() const { return a ^ rotl64(b, 21) ^ rotl64(c, 42) ^ rotl64(d, 13); }
+   static constexpr uint64_t rotl64(const uint64_t v, const int bits) { return (v << bits) | (v >> (64 - bits)); }
+};
+
+} // namespace
+
+void ComputeBakeKeys(const BakeScene &scene, uint64_t &atlasKey, uint64_t &bakeKey)
+{
+   KeyHasher atlas;
+   atlas.MixVector(scene.renderVertices); // render-space geometry: pose-independent, so rigid moves keep the atlas valid
+   atlas.MixVector(scene.indices);
+   atlas.MixVector(scene.triPartIndex);
+   for (const BakeScene::PartSpan &span : scene.parts)
+   {
+      atlas.MixPod(span.stableKey);
+      atlas.MixPod(span.firstVertex);
+      atlas.MixPod(span.vertexCount);
+      atlas.MixPod(span.firstIndex);
+      atlas.MixPod(span.indexCount);
+      atlas.MixPod(span.submeshOrdinal);
+      atlas.MixPod(span.receiver ? 1u : 0u);
+      atlas.MixPod(span.occluder ? 1u : 0u);
+   }
+   // Object-to-playfield transforms are rigid with uniform scale. Rotation/translation must not affect the
+   // atlas key, but scale changes the surface density, so mix the per-part scale factor (inverse transform
+   // column length is the inverse scale, which is equally discriminative).
+   for (size_t key = 1; key < scene.partInvSpaceTransforms.size(); key++)
+   {
+      const Matrix3D &inv = scene.partInvSpaceTransforms[key];
+      const float invScale = sqrtf(inv.m[0][0] * inv.m[0][0] + inv.m[1][0] * inv.m[1][0] + inv.m[2][0] * inv.m[2][0]);
+      uint32_t bits;
+      memcpy(&bits, &invScale, sizeof(uint32_t));
+      atlas.Mix(bits);
+   }
+   atlasKey = atlas.Final();
+
+   KeyHasher bake;
+   bake.Mix(atlasKey);
+   bake.MixVector(scene.vertices); // playfield-space positions/normals: the actual raytracing scene
+   for (const BakeScene::MaterialData &mat : scene.materials)
+   {
+      const float props[6] = { mat.opacity, mat.opacityActive ? 1.f : 0.f, mat.transmission, mat.baseR, mat.baseG, mat.baseB };
+      bake.MixBlock(props, sizeof(props));
+   }
+   for (const BakeScene::TextureData &tex : scene.textures)
+   {
+      bake.MixPod(reinterpret_cast<uintptr_t>(tex.bitmap.get()));
+      const float props[2] = { tex.alphaTestValue, tex.linearColor ? 1.f : 0.f };
+      bake.MixBlock(props, sizeof(props));
+   }
+   bake.MixPod(scene.lights.size());
+   for (const BakeScene::LightEntry &light : scene.lights)
+   {
+      const float props[6] = { light.posX, light.posY, light.posZ, light.emitterRadius, light.intensity, light.falloff };
+      bake.MixBlock(props, sizeof(props));
+   }
+   bakeKey = bake.Final();
+}

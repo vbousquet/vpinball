@@ -95,3 +95,10 @@ struct BakeScene
 
    static std::unique_ptr<BakeScene> Extract(PinTable *table);
 };
+
+// Content hashing of an extracted scene, used by the bake runtime to classify invalidations. The atlas key
+// covers everything the UV layout depends on (render-space shapes, connectivity, span structure, per-part
+// scale): rigid moves/rotations leave it unchanged. The bake key additionally covers everything the
+// raytracing depends on (playfield-space positions/normals, occluder materials/textures, light emitters).
+// Shading-only table options appear in neither, making the invalidations they cause no-ops.
+void ComputeBakeKeys(const BakeScene &scene, uint64_t &atlasKey, uint64_t &bakeKey);

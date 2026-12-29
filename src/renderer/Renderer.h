@@ -144,7 +144,10 @@ public:
    void MarkShaderDirty()
    {
       m_shaderDirty = true;
-      MarkStaticsDirty(); // The shader state (lighting, materials) is baked into the static part prerender
+      // The shader state (lighting, materials) is baked into the static part prerender. It does not affect
+      // the light bake inputs (geometry shapes/poses, occluder transparency, light emitter geometry), so the
+      // bake does not even need revalidation for these edits.
+      MarkStaticsDirty(false);
    }
    void UpdateBasicShaderMatrix(const Matrix3D& objectTrafo = Matrix3D::MatrixIdentity()) { m_activeView->UpdateBasicShaderMatrix(objectTrafo); }
    void UpdateBallShaderMatrix() { m_activeView->UpdateBallShaderMatrix(); }

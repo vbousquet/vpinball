@@ -1208,3 +1208,87 @@ TEST_CASE("Bake GPU scene packing preserves traversal and attributes")
       CHECK(materialIndex == doctest::Approx(static_cast<float>(scene.parts[2].materialIndex)));
    }
 }
+
+TEST_CASE("Bake invalidation keys classify scene changes")
+{
+   BakeScene scene;
+   AppendCard(scene, 0.f, 1.f, false, "Ground");
+   AppendVerticalWall(scene, 50.f);
+   scene.renderVertices = scene.vertices;
+   scene.partOwners.resize(3, nullptr);
+   scene.partInvSpaceTransforms.resize(3);
+   scene.partInvSpaceTransforms[1] = Matrix3D::MatrixIdentity();
+   scene.partInvSpaceTransforms[2] = Matrix3D::MatrixIdentity();
+   BakeScene::LightEntry light;
+   light.posX = 10.f;
+   light.posY = 20.f;
+   light.posZ = 100.f;
+   light.intensity = 1.f;
+   light.emitterRadius = 5.f;
+   scene.lights.push_back(light);
+
+   uint64_t atlasKey = 0;
+   uint64_t bakeKey = 0;
+   ComputeBakeKeys(scene, atlasKey, bakeKey);
+
+   SUBCASE("keys are deterministic for identical content")
+   {
+      uint64_t atlasKey2 = 0;
+      uint64_t bakeKey2 = 0;
+      ComputeBakeKeys(scene, atlasKey2, bakeKey2);
+      CHECK(atlasKey2 == atlasKey);
+      CHECK(bakeKey2 == bakeKey);
+   }
+
+   SUBCASE("rigid moves keep the atlas key but change the bake key")
+   {
+      BakeScene moved = scene;
+      const float dx = 37.f;
+      const float dy = -11.f;
+      for (Vertex3D_NoTex2 &v : moved.vertices)
+      {
+         v.x += dx;
+         v.y += dy;
+      }
+      // renderVertices are pose-independent and must stay as they are
+      moved.lights[0].posX += dx;
+      moved.lights[0].posY += dy;
+      uint64_t atlasKey2 = 0;
+      uint64_t bakeKey2 = 0;
+      ComputeBakeKeys(moved, atlasKey2, bakeKey2);
+      CHECK(atlasKey2 == atlasKey);
+      CHECK(bakeKey2 != bakeKey);
+   }
+
+   SUBCASE("shape edits change the atlas key")
+   {
+      BakeScene reshaped = scene;
+      reshaped.renderVertices[0].x += 5.f;
+      uint64_t atlasKey2 = 0;
+      uint64_t bakeKey2 = 0;
+      ComputeBakeKeys(reshaped, atlasKey2, bakeKey2);
+      CHECK(atlasKey2 != atlasKey);
+   }
+
+   SUBCASE("light moves keep the atlas key but change the bake key")
+   {
+      BakeScene lightMoved = scene;
+      lightMoved.lights[0].posZ += 25.f;
+      uint64_t atlasKey2 = 0;
+      uint64_t bakeKey2 = 0;
+      ComputeBakeKeys(lightMoved, atlasKey2, bakeKey2);
+      CHECK(atlasKey2 == atlasKey);
+      CHECK(bakeKey2 != bakeKey);
+   }
+
+   SUBCASE("occluder material changes keep the atlas key but change the bake key")
+   {
+      BakeScene matChanged = scene;
+      matChanged.materials[0].transmission = 0.5f;
+      uint64_t atlasKey2 = 0;
+      uint64_t bakeKey2 = 0;
+      ComputeBakeKeys(matChanged, atlasKey2, bakeKey2);
+      CHECK(atlasKey2 == atlasKey);
+      CHECK(bakeKey2 != bakeKey);
+   }
+}

@@ -65,6 +65,8 @@ public:
       float meanAO = 1.f;
       float maxAO = 1.f;
       string error;
+      bool revalidationPending = false; // an invalidation is debouncing/being classified (see Invalidate)
+      bool atlasReused = false; // the in-flight generation reuses the previous atlas and only rebakes lighting
    };
 
    explicit BakeRuntime(RenderDevice *renderDevice);
@@ -73,7 +75,11 @@ public:
    BakeRuntime(const BakeRuntime &) = delete;
    BakeRuntime &operator=(const BakeRuntime &) = delete;
 
-   void Invalidate(); // Static scene content changed: cancel the current generation and restart lazily
+   // Static scene content may have changed: schedule a lazy revalidation. The current generation keeps being
+   // displayed until revalidation confirms what actually changed, by hashing the re-extracted scene: if no
+   // bake input changed the published bake is kept as-is (zero work), if only positions changed the atlas
+   // (xatlas charting/packing, mesh copies) is reused and only the raytracing is redone.
+   void Invalidate(bool force = false); // force bypasses the unchanged-input shortcut (manual rebuild, bake setting changes)
    void CancelInFlight(); // Request prompt cancellation without releasing published data (used during application shutdown)
    void Reset(); // Table/session changed: cancel and release all bake data
    // Synchronously extract the current static scene and start its asynchronous preparation, bypassing the edit
@@ -146,6 +152,22 @@ private:
    std::chrono::steady_clock::time_point m_bakeStart;
    std::chrono::steady_clock::time_point m_lastPreview = std::chrono::steady_clock::time_point::min();
    bool m_finalPublished = false;
+
+   // Lazy revalidation (see Invalidate): while dirty, the in-flight generation is cancelled but nothing is
+   // released; the re-extracted scene content hashes decide what must actually be redone.
+   bool m_dirty = false;
+   bool m_dirtyForce = false;
+   std::chrono::steady_clock::time_point m_dirtyStart = std::chrono::steady_clock::now();
+   // Last generation whose UV preparation fully completed, kept as the reuse candidate for later
+   // revalidations independently of the in-flight generation (which is incomplete by definition). Without
+   // it, edits chained while a rebake is still in flight would lose the atlas and fully reprepare.
+   std::shared_ptr<PreparedData> m_lastSuccessfulPrepare;
+   // Content hashes of the generation whose bake is currently published (Complete state). 0 means none.
+   uint64_t m_publishedBakeKey = 0;
+   uint64_t m_publishedAtlasKey = 0;
+   // Atlas key the current bake-aware render mesh copies were built from (0 means none valid). Since the
+   // copies only depend on render-space geometry and the atlas UVs, they survive position-only changes.
+   uint64_t m_meshCopiesAtlasKey = 0;
 
    mutable std::mutex m_statusMutex;
    Status m_status;

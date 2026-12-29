@@ -10,6 +10,8 @@
 #include "ViewportPane.h" // GetTargetViewport() (View menu camera actions, status bar hints)
 
 #include "core/player.h"
+#include "bake/BakeRuntime.h"
+#include "renderer/Renderer.h"
 #include "ui/EditorClipboard.h"
 #include "ui/live/EditorUI.h"
 #include "ui/live/ImGuiHelpers.h"
@@ -696,14 +698,76 @@ void EditorChrome::RenderStatusBar(const bool showFullUI)
 
    const float textH = ImGui::GetFontSize();
    const float textY = barMin.y + 0.5f * (height - textH);
-   float rightLimit = barMax.x - pad;
+
+   // Bake status indicator at the right end: red while the atlas is computed, orange while the lighting is
+   // baked, green once the bake is complete and up to date. Hovering gives the details of the current state.
+   BakeRuntime::Status bakeStatus;
+   BakeRuntime *const bakeRuntime = editor.m_renderer != nullptr ? editor.m_renderer->GetBakeRuntime() : nullptr;
+   const bool hasBake = bakeRuntime != nullptr && bakeRuntime->GetStatus().state != BakeRuntime::State::Idle;
+   const float dotRadius = 5.f * dpi;
+   const float dotWidth = hasBake ? 2.f * dotRadius + 12.f * dpi : 0.f;
+   if (hasBake)
+      bakeStatus = bakeRuntime->GetStatus();
+
+   float rightLimit = barMax.x - pad - dotWidth;
    if (hasReport)
    {
       const ImVec2 size = ImGui::CalcTextSize(editor.m_report.c_str());
-      const float x = barMax.x - pad - size.x;
+      const float x = barMax.x - pad - dotWidth - size.x;
       const auto fade = [reportAlpha](ImU32 color) { return (color & 0x00FFFFFFu) | (static_cast<ImU32>(static_cast<float>((color >> 24) & 0xFFu) * reportAlpha) << 24); };
       draw->AddText(ImVec2(x, textY), fade(EditorTheme::Text), editor.m_report.c_str());
       rightLimit = x - 2.f * pad;
+   }
+
+   if (hasBake)
+   {
+      const ImVec2 dotCenter(barMax.x - pad - dotRadius, barMin.y + 0.5f * height);
+      ImU32 dotColor = EditorTheme::Rgb(150, 150, 150); // idle/unknown: gray
+      const char *stateLabel = "Idle";
+      switch (bakeStatus.state)
+      {
+      case BakeRuntime::State::Preparing:
+         dotColor = EditorTheme::Rgb(235, 64, 52); // red: atlas computation
+         stateLabel = bakeStatus.atlasReused ? "Preparing (atlas reused)" : "Computing atlas";
+         break;
+      case BakeRuntime::State::Baking:
+         dotColor = EditorTheme::Rgb(245, 160, 40); // orange: raytracing the lighting
+         stateLabel = "Baking lighting";
+         break;
+      case BakeRuntime::State::Complete:
+         dotColor = EditorTheme::Rgb(80, 200, 90); // green: done and up to date
+         stateLabel = "Bake complete";
+         break;
+      case BakeRuntime::State::Error:
+         dotColor = EditorTheme::Rgb(150, 40, 40);
+         stateLabel = "Bake error";
+         break;
+      default: break;
+      }
+      draw->AddCircleFilled(dotCenter, dotRadius, dotColor);
+      draw->AddCircle(dotCenter, dotRadius, EditorTheme::Border, 0, 1.f);
+      ImGui::SetCursorScreenPos(ImVec2(dotCenter.x - dotRadius - 4.f * dpi, dotCenter.y - 0.5f * height));
+      ImGui::InvisibleButton("##bakestatus", ImVec2(2.f * dotRadius + 8.f * dpi, height));
+      if (ImGui::IsItemHovered())
+      {
+         ImGui::BeginTooltip();
+         ImGui::TextUnformatted(stateLabel);
+         if (bakeStatus.revalidationPending)
+            ImGui::TextUnformatted("Revalidating after an edit...");
+         if (bakeStatus.state == BakeRuntime::State::Preparing || bakeStatus.state == BakeRuntime::State::Baking)
+            ImGui::Text("Progress: %.0f%%", bakeStatus.progress * 100.f);
+         if (bakeStatus.width != 0)
+            ImGui::Text("Atlas: %ux%u, %.1f%% filled", bakeStatus.width, bakeStatus.height, bakeStatus.utilization * 100.f);
+         if (bakeStatus.receiverTexels != 0)
+            ImGui::Text("Receiver texels: %llu", static_cast<unsigned long long>(bakeStatus.receiverTexels));
+         if (bakeStatus.bakedLightCount != 0)
+            ImGui::Text("Baked lights: %u", bakeStatus.bakedLightCount);
+         if (bakeStatus.state == BakeRuntime::State::Complete)
+            ImGui::Text("Times: extraction %.1fs, prepare %.1fs, bake %.1fs", bakeStatus.extractionSeconds, bakeStatus.prepareSeconds, bakeStatus.bakeSeconds);
+         if (!bakeStatus.error.empty())
+            ImGui::Text("Error: %s", bakeStatus.error.c_str());
+         ImGui::EndTooltip();
+      }
    }
 
    // Hints from the left, as many as fit before the report

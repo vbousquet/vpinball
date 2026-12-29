@@ -98,6 +98,17 @@ struct BakeRuntime::PreparedData
    vector<Vertex3D_NoTex2> gpuVertices;
    vector<uint32_t> gpuIndices;
    vector<uint8_t> uvRgb;
+   // Content hashes of the extracted scene (see ComputeBakeKeys) and the previous generation this one
+   // reuses the atlas of when positions changed but shapes did not (xatlas charting/packing skipped).
+   uint64_t atlasKey = 0;
+   uint64_t bakeKey = 0;
+   std::shared_ptr<const PreparedData> reuseFrom;
+   // Initial atlas textures allocated and filled on the prepare worker thread (they are large and their
+   // initialization cost must not stall the game thread); PublishPreparedData only wraps them in samplers.
+   std::shared_ptr<BaseTexture> initialAO;
+   std::shared_ptr<BaseTexture> initialLightIndices;
+   std::shared_ptr<BaseTexture> initialLightVisibility;
+   std::shared_ptr<BaseTexture> uvTexture;
    vector<SpanCopy> spanCopies;
 #if defined(ENABLE_BGFX)
    BakeGpuSceneData gpuScene;
@@ -195,13 +206,62 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       return;
    }
 
-   BakeUvOptions uvOptions;
-   uvOptions.texelsPerUnit = 0.25f;
-   uvOptions.padding = 2;
-   uvOptions.maxDimension = kAtlasMaxDimension;
-   // Density retries happen inside UV generation: chart computation is density-independent and
-   // dominates the cost, so only the cheap packing step is repeated there.
-   BakeUvLayout uv = BakeUV::Generate(*prepared->scene, uvOptions, cancel, &prepared->prepareProgress);
+   BakeUvLayout uv;
+   if (prepared->reuseFrom != nullptr)
+   {
+      // Atlas reuse: shapes are unchanged, so the previous generation's charting/packing is still a valid
+      // parameterization. Only the pose-dependent data is refreshed: positions/normals of the xatlas output
+      // vertices are re-fetched from the new scene through their source vertex links. The receiver surface,
+      // UV diagnostic and span copies are pose-independent and copied verbatim.
+      const BakeUvLayout &reuse = prepared->reuseFrom->uv;
+      uv.success = true;
+      uv.width = reuse.width;
+      uv.height = reuse.height;
+      uv.chartCount = reuse.chartCount;
+      uv.requestedTexelsPerUnit = reuse.requestedTexelsPerUnit;
+      uv.texelsPerUnit = reuse.texelsPerUnit;
+      uv.utilization = reuse.utilization;
+      uv.invalidVertexCount = reuse.invalidVertexCount;
+      uv.indices = reuse.indices;
+      uv.triMeshIndex = reuse.triMeshIndex;
+      uv.triSourceTriangle = reuse.triSourceTriangle;
+      uv.triScenePartIndex = reuse.triScenePartIndex;
+      uv.meshes = reuse.meshes;
+      uv.vertices.resize(reuse.vertices.size());
+      const vector<Vertex3D_NoTex2> &sceneVertices = prepared->scene->vertices;
+      for (size_t i = 0; i < reuse.vertices.size(); i++)
+      {
+         const BakeUvVertex &rv = reuse.vertices[i];
+         BakeUvVertex &v = uv.vertices[i];
+         v = rv;
+         if (rv.sourceVertex < sceneVertices.size())
+         {
+            const Vertex3D_NoTex2 &sv = sceneVertices[rv.sourceVertex];
+            v.x = sv.x;
+            v.y = sv.y;
+            v.z = sv.z;
+            v.nx = sv.nx;
+            v.ny = sv.ny;
+            v.nz = sv.nz;
+         }
+      }
+      // The receiver surface is not copied: its texels interpolate positions/normals, which are
+      // pose-dependent, so it is re-rasterized below from the refreshed UV vertices (cheap compared
+      // to the avoided xatlas charting).
+      prepared->uvRgb = prepared->reuseFrom->uvRgb;
+      prepared->spanCopies = prepared->reuseFrom->spanCopies;
+      prepared->prepareProgress.store(0.76f, std::memory_order_relaxed);
+   }
+   else
+   {
+      BakeUvOptions uvOptions;
+      uvOptions.texelsPerUnit = 0.25f;
+      uvOptions.padding = 2;
+      uvOptions.maxDimension = kAtlasMaxDimension;
+      // Density retries happen inside UV generation: chart computation is density-independent and
+      // dominates the cost, so only the cheap packing step is repeated there.
+      uv = BakeUV::Generate(*prepared->scene, uvOptions, cancel, &prepared->prepareProgress);
+   }
 
    if (!uv.success)
    {
@@ -251,7 +311,8 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       return;
    }
    prepared->prepareProgress.store(0.84f, std::memory_order_relaxed);
-   prepared->uvRgb = BakeSurface::CreateUvDiagnosticRGB(prepared->uv, prepared->surface);
+   if (prepared->reuseFrom == nullptr)
+      prepared->uvRgb = BakeSurface::CreateUvDiagnosticRGB(prepared->uv, prepared->surface);
    prepared->gpuVertices.reserve(prepared->uv.vertices.size());
    const float invWidth = prepared->uv.width != 0 ? 1.f / static_cast<float>(prepared->uv.width) : 0.f;
    const float invHeight = prepared->uv.height != 0 ? 1.f / static_cast<float>(prepared->uv.height) : 0.f;
@@ -263,7 +324,7 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    // its triangles and rebuild them in render space (positions/normals/uv0 identical to the part's
    // own render mesh, captured untransformed at extraction time) with the bake UV as second UV set.
    const BakeScene &scene = *prepared->scene;
-   if (scene.renderVertices.size() == scene.vertices.size())
+   if (prepared->reuseFrom == nullptr && scene.renderVertices.size() == scene.vertices.size())
    {
       std::unordered_map<uint32_t, vector<uint32_t>> spanTriangles;
       const size_t triangleCount = prepared->uv.indices.size() / 3;
@@ -315,6 +376,59 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    if (prepared->useGpu)
       prepared->gpuScene = BakeGpuScene::Pack(*prepared->scene, prepared->surface, *prepared->bvh);
 #endif
+   // Atlas texture allocation/fill on the worker: the light visibility texture alone is 4x the atlas size
+   if (cancel->load(std::memory_order_acquire))
+   {
+      prepared->done.store(true, std::memory_order_release);
+      return;
+   }
+   {
+      const uint32_t width = prepared->uv.width;
+      const uint32_t height = prepared->uv.height;
+      prepared->initialAO = BaseTexture::Create(width, height, BaseTexture::RGBA);
+      prepared->initialLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
+      prepared->initialLightVisibility = BaseTexture::Create(width * 2, height * 2, BaseTexture::RGBA);
+      prepared->uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
+      if (prepared->initialAO != nullptr)
+      {
+         uint8_t *const initialPixels = static_cast<uint8_t *>(prepared->initialAO->data());
+         for (size_t pixel = 0, count = static_cast<size_t>(width) * height; pixel < count; pixel++)
+         {
+            initialPixels[pixel * 4 + 0] = 128;
+            initialPixels[pixel * 4 + 1] = 128;
+            initialPixels[pixel * 4 + 2] = 128;
+            initialPixels[pixel * 4 + 3] = 255;
+         }
+         prepared->initialAO->SetName("BakeAO.Atlas"s);
+         prepared->initialAO->SetIsOpaque(true);
+      }
+      if (prepared->initialLightIndices != nullptr)
+      {
+         memset(prepared->initialLightIndices->data(), 0, static_cast<size_t>(width) * height * 4);
+         prepared->initialLightIndices->SetName("BakeAO.LightIndices"s);
+         prepared->initialLightIndices->SetIsOpaque(true);
+      }
+      if (prepared->initialLightVisibility != nullptr)
+      {
+         memset(prepared->initialLightVisibility->data(), 255, static_cast<size_t>(width) * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot);
+         prepared->initialLightVisibility->SetName("BakeAO.LightVisibility"s);
+         prepared->initialLightVisibility->SetIsOpaque(true);
+      }
+      if (prepared->uvTexture != nullptr)
+      {
+         const size_t uvPixelCount = min(static_cast<size_t>(width) * height, prepared->uvRgb.size() / 3);
+         uint8_t *const uvPixels = static_cast<uint8_t *>(prepared->uvTexture->data());
+         for (size_t pixel = 0; pixel < uvPixelCount; pixel++)
+         {
+            uvPixels[pixel * 4 + 0] = prepared->uvRgb[pixel * 3 + 0];
+            uvPixels[pixel * 4 + 1] = prepared->uvRgb[pixel * 3 + 1];
+            uvPixels[pixel * 4 + 2] = prepared->uvRgb[pixel * 3 + 2];
+            uvPixels[pixel * 4 + 3] = 255;
+         }
+         prepared->uvTexture->SetName("BakeAO.UV"s);
+         prepared->uvTexture->SetIsOpaque(true);
+      }
+   }
    prepared->receiverTexelCount = receiverTexels;
    prepared->prepareProgress.store(1.f, std::memory_order_relaxed);
    prepared->success = true;
@@ -634,10 +748,23 @@ void BakeRuntime::CancelInFlight()
       m_cancel->store(true, std::memory_order_release);
 }
 
-void BakeRuntime::Invalidate()
+void BakeRuntime::Invalidate(const bool force)
+{
+   // Lazy revalidation: cancel the in-flight generation but keep everything published or prepared. The
+   // re-extracted scene hashes decide what actually changed once the debounce expires (see BeginPrepare):
+   // shading-only edits are no-ops, rigid moves reuse the atlas, and only shape changes fully reprepare.
+   CancelInFlight();
+   m_cancel = nullptr;
+   m_dirty = true;
+   m_dirtyForce = force;
+   m_dirtyStart = Clock::now();
+}
+
+void BakeRuntime::Reset()
 {
    CancelInFlight();
    m_cancel = nullptr;
+   m_dirty = false;
    m_prepared = nullptr;
    m_work = nullptr;
    m_meshBuffer = nullptr;
@@ -652,31 +779,22 @@ void BakeRuntime::Invalidate()
    m_renderMeshLookup.clear();
    m_renderMeshByBuffer.clear();
    m_finalPublished = false;
-   m_state = State::Debounce;
+   m_publishedBakeKey = 0;
+   m_publishedAtlasKey = 0;
+   m_meshCopiesAtlasKey = 0;
+   m_lastSuccessfulPrepare = nullptr;
+   m_state = State::Idle;
    m_stateStart = Clock::now();
    m_lastPreview = Clock::time_point::min();
-   {
-      const std::lock_guard lock(m_statusMutex);
-      const State previousState = m_status.state;
-      m_status = Status();
-      m_status.state = m_state;
-      if (previousState == State::Error)
-         m_status.state = m_state;
-   }
-}
-
-void BakeRuntime::Reset()
-{
-   Invalidate();
-   m_state = State::Idle;
    const std::lock_guard lock(m_statusMutex);
    m_status = Status();
 }
 
 void BakeRuntime::BeginPrepare(PinTable *table)
 {
-   if (m_state != State::Idle && m_state != State::Debounce)
+   if (!m_dirty && m_state != State::Idle && m_state != State::Debounce)
       return;
+   m_dirty = false;
    const auto extractionStart = Clock::now();
    std::unique_ptr<BakeScene> extracted = BakeScene::Extract(table);
    const double extractionSeconds = SecondsSince(extractionStart);
@@ -690,9 +808,49 @@ void BakeRuntime::BeginPrepare(PinTable *table)
       return;
    }
 
+   // Classify the invalidation by content-hashing the re-extracted scene. The published bake inputs are
+   // unchanged: keep the complete bake exactly as it is (the edit was shading-only, or undone).
+   uint64_t atlasKey = 0;
+   uint64_t bakeKey = 0;
+   ComputeBakeKeys(*extracted, atlasKey, bakeKey);
+   if (!m_dirtyForce && m_state == State::Complete && bakeKey == m_publishedBakeKey)
+   {
+      PLOGI << "Bake revalidation: bake inputs unchanged, keeping the published bake";
+      return;
+   }
+   m_dirtyForce = false;
+
+   // The atlas depends only on render-space shapes, not poses: rigid moves/rotations keep it valid and the
+   // costly xatlas charting/packing, receiver rasterization and mesh copies are reused, leaving only the
+   // raytracing to redo. Only reuse completed preparations: in-flight ones may still be written to.
+   std::shared_ptr<const PreparedData> reuseFrom;
+   if (m_lastSuccessfulPrepare != nullptr && m_lastSuccessfulPrepare->atlasKey == atlasKey)
+      reuseFrom = m_lastSuccessfulPrepare;
+   if (reuseFrom == nullptr)
+   {
+      // Full reprepare: the baked output, overlay mesh and bake-aware mesh copies are all stale, release them
+      m_meshBuffer = nullptr;
+      m_aoSampler = nullptr;
+      m_uvSampler = nullptr;
+      m_lightIndexSampler = nullptr;
+      m_lightVisibilitySampler = nullptr;
+      m_lightAssignmentSampler = nullptr;
+      m_pendingRenderMeshes.clear();
+      m_renderMeshes.clear();
+      m_renderMeshLookup.clear();
+      m_renderMeshByBuffer.clear();
+      m_meshCopiesAtlasKey = 0;
+   }
+   m_lightLookup.clear();
+
    std::shared_ptr<PreparedData> prepared = std::make_shared<PreparedData>();
    prepared->scene = std::shared_ptr<const BakeScene>(std::move(extracted));
    prepared->extractionSeconds = extractionSeconds;
+   prepared->atlasKey = atlasKey;
+   prepared->bakeKey = bakeKey;
+   prepared->reuseFrom = reuseFrom;
+   if (reuseFrom != nullptr)
+      PLOGI << "Bake revalidation: shapes unchanged, reusing the atlas and rebaking the lighting only";
 #if defined(ENABLE_BGFX)
    // 0 = automatic (GPU when supported), 1 = CPU reference engine, 2 = forced GPU
    const int engineSetting = table->GetSettings().GetPlayer_BakeAOEngine();
@@ -748,6 +906,7 @@ void BakeRuntime::PublishPreparedData()
          PLOGW << "Bake preparation failed after " << m_prepared->prepareSeconds << " s: " << m_prepared->error;
       return;
    }
+   m_lastSuccessfulPrepare = m_prepared;
 
    const uint32_t width = m_prepared->uv.width;
    const uint32_t height = m_prepared->uv.height;
@@ -756,67 +915,74 @@ void BakeRuntime::PublishPreparedData()
    std::shared_ptr<IndexBuffer> indexBuffer = std::make_shared<IndexBuffer>(m_renderDevice, m_prepared->gpuIndices);
    m_meshBuffer = std::make_shared<MeshBuffer>("BakeAO.Receivers"s, vertexBuffer, indexBuffer, true);
 
-   std::shared_ptr<BaseTexture> initialAO = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   std::shared_ptr<BaseTexture> uvTexture = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   std::shared_ptr<BaseTexture> initialLightIndices = BaseTexture::Create(width, height, BaseTexture::RGBA);
-   std::shared_ptr<BaseTexture> initialLightVisibility = BaseTexture::Create(width * 2, height * 2, BaseTexture::RGBA);
-   if (initialAO == nullptr || uvTexture == nullptr || initialLightIndices == nullptr || initialLightVisibility == nullptr)
+   // Atlas-sized bake textures. On an atlas-reusing regeneration the samplers of the previous generation
+   // are still alive with matching dimensions: keep them (their content is overwritten as the bake
+   // progresses) instead of paying the large allocation/fill cost on the game thread again.
+   const bool reuseSamplers = m_prepared->reuseFrom != nullptr && m_aoSampler != nullptr && m_lightIndexSampler != nullptr && m_lightVisibilitySampler != nullptr
+      && static_cast<uint32_t>(m_aoSampler->GetWidth()) == width && static_cast<uint32_t>(m_aoSampler->GetHeight()) == height;
+   if (!reuseSamplers)
    {
-      m_state = State::Error;
-      const std::lock_guard lock(m_statusMutex);
-      m_status.state = m_state;
-      m_status.error = "Failed to allocate the bake atlas textures"s;
-      return;
+      if (m_prepared->initialAO == nullptr || m_prepared->initialLightIndices == nullptr || m_prepared->initialLightVisibility == nullptr)
+      {
+         m_state = State::Error;
+         const std::lock_guard lock(m_statusMutex);
+         m_status.state = m_state;
+         m_status.error = "Failed to allocate the bake atlas textures"s;
+         return;
+      }
+      m_aoSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.Atlas"s, m_prepared->initialAO, true);
+      m_lightIndexSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightIndices"s, m_prepared->initialLightIndices, true);
+      m_lightVisibilitySampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightVisibility"s, m_prepared->initialLightVisibility, true);
    }
-   uint8_t *const initialPixels = static_cast<uint8_t *>(initialAO->data());
-   for (size_t pixel = 0, count = static_cast<size_t>(width) * height; pixel < count; pixel++)
+
+   if ((m_uvSampler == nullptr || m_prepared->reuseFrom == nullptr) && m_prepared->uvTexture != nullptr)
+      m_uvSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.UV"s, m_prepared->uvTexture, true);
+
+   // Bake-aware render mesh copies only depend on render-space geometry and the atlas UVs, so an
+   // atlas-reusing regeneration keeps the existing ones instead of re-uploading every part mesh.
+   const bool reuseMeshCopies = m_prepared->reuseFrom != nullptr && m_meshCopiesAtlasKey == m_prepared->atlasKey && (!m_pendingRenderMeshes.empty() || !m_renderMeshes.empty());
+   if (!reuseMeshCopies)
    {
-      initialPixels[pixel * 4 + 0] = 128;
-      initialPixels[pixel * 4 + 1] = 128;
-      initialPixels[pixel * 4 + 2] = 128;
-      initialPixels[pixel * 4 + 3] = 255;
+      m_pendingRenderMeshes.clear();
+      m_renderMeshes.clear();
+      m_renderMeshLookup.clear();
+      m_renderMeshByBuffer.clear();
+      const BakeScene &scene = *m_prepared->scene;
+      for (const PreparedData::SpanCopy &copy : m_prepared->spanCopies)
+      {
+         if (copy.stableKey >= scene.partOwners.size() || scene.partOwners[copy.stableKey] == nullptr)
+            continue;
+         std::shared_ptr<VertexBuffer> copyVB = std::make_shared<VertexBuffer>(
+            m_renderDevice, static_cast<unsigned int>(copy.verts.size()), reinterpret_cast<const float *>(copy.verts.data()), false, VertexFormat::VF_POS_NORMAL_TEX2);
+         std::shared_ptr<IndexBuffer> copyIB = std::make_shared<IndexBuffer>(m_renderDevice, copy.indices);
+         BakeRenderMeshEntry entry;
+         entry.owner = scene.partOwners[copy.stableKey];
+         entry.submeshOrdinal = copy.ordinal;
+         entry.mesh = std::make_shared<MeshBuffer>("BakeAO.PartCopy"s, copyVB, copyIB, true);
+         entry.invSpaceTransform = copy.stableKey < scene.partInvSpaceTransforms.size() ? scene.partInvSpaceTransforms[copy.stableKey] : Matrix3D::MatrixIdentity();
+         m_pendingRenderMeshes.push_back(std::move(entry));
+      }
+      m_meshCopiesAtlasKey = m_prepared->atlasKey;
    }
-   initialAO->SetName("BakeAO.Atlas"s);
-   initialAO->SetIsOpaque(true);
-   m_aoSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.Atlas"s, initialAO, true);
-
-   memset(initialLightIndices->data(), 0, static_cast<size_t>(width) * height * 4);
-   initialLightIndices->SetName("BakeAO.LightIndices"s);
-   initialLightIndices->SetIsOpaque(true);
-   m_lightIndexSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightIndices"s, initialLightIndices, true);
-   memset(initialLightVisibility->data(), 255, static_cast<size_t>(width) * height * BakeDirectLighting::kSlotCount * BakeDirectLighting::kVisibilityBytesPerSlot);
-   initialLightVisibility->SetName("BakeAO.LightVisibility"s);
-   initialLightVisibility->SetIsOpaque(true);
-   m_lightVisibilitySampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.LightVisibility"s, initialLightVisibility, true);
-
-   const size_t uvPixelCount = min(static_cast<size_t>(width) * height, m_prepared->uvRgb.size() / 3);
-   uint8_t *const uvPixels = static_cast<uint8_t *>(uvTexture->data());
-   for (size_t pixel = 0; pixel < uvPixelCount; pixel++)
+   else
    {
-      uvPixels[pixel * 4 + 0] = m_prepared->uvRgb[pixel * 3 + 0];
-      uvPixels[pixel * 4 + 1] = m_prepared->uvRgb[pixel * 3 + 1];
-      uvPixels[pixel * 4 + 2] = m_prepared->uvRgb[pixel * 3 + 2];
-      uvPixels[pixel * 4 + 3] = 255;
-   }
-   uvTexture->SetName("BakeAO.UV"s);
-   uvTexture->SetIsOpaque(true);
-   m_uvSampler = std::make_shared<Sampler>(m_renderDevice, "BakeAO.UV"s, uvTexture, true);
-
-   m_pendingRenderMeshes.clear();
-   const BakeScene &scene = *m_prepared->scene;
-   for (const PreparedData::SpanCopy &copy : m_prepared->spanCopies)
-   {
-      if (copy.stableKey >= scene.partOwners.size() || scene.partOwners[copy.stableKey] == nullptr)
-         continue;
-      std::shared_ptr<VertexBuffer> copyVB = std::make_shared<VertexBuffer>(
-         m_renderDevice, static_cast<unsigned int>(copy.verts.size()), reinterpret_cast<const float *>(copy.verts.data()), false, VertexFormat::VF_POS_NORMAL_TEX2);
-      std::shared_ptr<IndexBuffer> copyIB = std::make_shared<IndexBuffer>(m_renderDevice, copy.indices);
-      BakeRenderMeshEntry entry;
-      entry.owner = scene.partOwners[copy.stableKey];
-      entry.submeshOrdinal = copy.ordinal;
-      entry.mesh = std::make_shared<MeshBuffer>("BakeAO.PartCopy"s, copyVB, copyIB, true);
-      entry.invSpaceTransform = copy.stableKey < scene.partInvSpaceTransforms.size() ? scene.partInvSpaceTransforms[copy.stableKey] : Matrix3D::MatrixIdentity();
-      m_pendingRenderMeshes.push_back(std::move(entry));
+      // Reused mesh copies: their geometry and bake UVs are pose-independent, but the playfield-to-shading
+      // frame conversion of baked bent normals is not (it follows the part's rotation), so refresh it from
+      // the new extraction. Entries are matched to the new scene through their owner pointer.
+      const BakeScene &scene = *m_prepared->scene;
+      const auto refreshEntry = [&scene](BakeRenderMeshEntry &entry)
+      {
+         for (size_t key = 1; key < scene.partOwners.size(); key++)
+            if (scene.partOwners[key] == entry.owner)
+            {
+               entry.invSpaceTransform = key < scene.partInvSpaceTransforms.size() ? scene.partInvSpaceTransforms[key] : Matrix3D::MatrixIdentity();
+               break;
+            }
+      };
+      for (BakeRenderMeshEntry &entry : m_pendingRenderMeshes)
+         refreshEntry(entry);
+      for (BakeRenderMeshEntry &entry : m_renderMeshes)
+         refreshEntry(entry);
    }
 
    PLOGI << "Bake preparation: " << width << 'x' << height << " atlas, utilization " << m_prepared->uv.utilization << ", density " << m_prepared->uv.texelsPerUnit << " texels/unit, "
@@ -842,6 +1008,7 @@ void BakeRuntime::StartBake()
       m_status.extractionSeconds = m_prepared->extractionSeconds;
       m_status.prepareSeconds = m_prepared->prepareSeconds;
       m_status.progress = 0.f;
+      m_status.atlasReused = m_prepared->reuseFrom != nullptr;
       m_status.bakedLightCount = static_cast<uint32_t>(m_prepared->scene->lights.size());
       auto bakedLightNames = std::make_shared<vector<string>>();
       for (const BakeScene::LightEntry &light : m_prepared->scene->lights)
@@ -940,8 +1107,12 @@ void BakeRuntime::PublishCompletedBake()
       if (m_prepared->scene->lights[i].owner != nullptr)
          m_lightLookup[m_prepared->scene->lights[i].owner] = static_cast<int>(i);
 
-   m_renderMeshes = std::move(m_pendingRenderMeshes);
-   m_pendingRenderMeshes.clear();
+   // On an atlas-reusing regeneration there are no new mesh copies: the active ones are kept as-is.
+   if (!m_pendingRenderMeshes.empty())
+   {
+      m_renderMeshes = std::move(m_pendingRenderMeshes);
+      m_pendingRenderMeshes.clear();
+   }
    m_renderMeshLookup.clear();
    m_renderMeshByBuffer.clear();
    for (size_t i = 0; i < m_renderMeshes.size(); i++)
@@ -950,6 +1121,8 @@ void BakeRuntime::PublishCompletedBake()
       m_renderMeshLookup[std::make_pair(entry.owner, entry.submeshOrdinal)] = i;
       m_renderMeshByBuffer[entry.mesh.get()] = i;
    }
+   m_publishedBakeKey = m_prepared->bakeKey;
+   m_publishedAtlasKey = m_prepared->atlasKey;
 
    m_work->bakeSeconds = SecondsSince(m_work->start);
    m_state = State::Complete;
@@ -983,15 +1156,31 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
    if (!requested || table == nullptr)
       return;
 
+   if (m_state == State::Idle && !m_dirty)
+   {
+      // Initial bake of the session
+      m_dirty = true;
+      m_dirtyStart = Clock::now();
+      m_state = State::Debounce;
+      m_stateStart = Clock::now();
+   }
+
+   // While a revalidation is pending or being classified, the cancelled generation must not progress nor
+   // publish: it is frozen in place (a completed bake keeps being displayed unchanged) until BeginPrepare
+   // decides what the edit actually affects.
+   if (m_dirty)
+   {
+      if (SecondsSince(m_dirtyStart) < 0.5)
+         return;
+      BeginPrepare(table);
+      if (m_state != State::Preparing)
+         return; // Unchanged-input no-op or extraction failure: nothing in flight to update
+   }
+
    switch (m_state)
    {
    case State::Idle:
-      m_state = State::Debounce;
-      m_stateStart = Clock::now();
-      break;
    case State::Debounce:
-      if (SecondsSince(m_stateStart) >= 0.5)
-         BeginPrepare(table);
       break;
    case State::Preparing:
       if (m_prepared != nullptr && m_prepared->done.load(std::memory_order_acquire))
@@ -1148,7 +1337,9 @@ void BakeRuntime::Render(RenderDevice *renderDevice, const OverlayMode mode, con
 BakeRuntime::Status BakeRuntime::GetStatus() const
 {
    const std::lock_guard lock(m_statusMutex);
-   return m_status;
+   Status status = m_status;
+   status.revalidationPending = m_dirty;
+   return status;
 }
 
 std::shared_ptr<Sampler> BakeRuntime::GetLightAssignmentSampler()

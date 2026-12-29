@@ -108,7 +108,7 @@ void RendererInspectionModal::Render()
          if (!bake.error.empty())
             ImGui::TextWrapped("Error: %s", bake.error.c_str());
          if (ImGui::Button("Rebuild bake"))
-            bakeRuntime->Invalidate();
+            bakeRuntime->Invalidate(true);
 
          if (m_passSelection == IF_BAKE_DIRECT_LIGHT)
          {
