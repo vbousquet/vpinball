@@ -750,11 +750,11 @@ void BakeRuntime::CancelInFlight()
 
 void BakeRuntime::Invalidate(const bool force)
 {
-   // Lazy revalidation: cancel the in-flight generation but keep everything published or prepared. The
-   // re-extracted scene hashes decide what actually changed once the debounce expires (see BeginPrepare):
-   // shading-only edits are no-ops, rigid moves reuse the atlas, and only shape changes fully reprepare.
-   CancelInFlight();
-   m_cancel = nullptr;
+   // Lazy revalidation: the in-flight generation keeps progressing while the edit debounces, then the
+   // re-extracted scene hashes decide what actually changed (see BeginPrepare): unchanged inputs keep
+   // everything as-is (the in-flight generation included, when it already targets the same inputs),
+   // rigid moves reuse the atlas, and only shape changes fully reprepare. Cancellation is deferred to
+   // that classification so spurious or net-zero edits never lose bake progress.
    m_dirty = true;
    m_dirtyForce = force;
    m_dirtyStart = Clock::now();
@@ -796,7 +796,11 @@ void BakeRuntime::BeginPrepare(PinTable *table)
       return;
    m_dirty = false;
    const auto extractionStart = Clock::now();
+   if (m_extractionBegin)
+      m_extractionBegin();
    std::unique_ptr<BakeScene> extracted = BakeScene::Extract(table);
+   if (m_extractionEnd)
+      m_extractionEnd();
    const double extractionSeconds = SecondsSince(extractionStart);
    if (extracted == nullptr || extracted->stats.receiverTriangleCount == 0)
    {
@@ -808,17 +812,28 @@ void BakeRuntime::BeginPrepare(PinTable *table)
       return;
    }
 
-   // Classify the invalidation by content-hashing the re-extracted scene. The published bake inputs are
-   // unchanged: keep the complete bake exactly as it is (the edit was shading-only, or undone).
+   // Classify the invalidation by content-hashing the re-extracted scene. When the in-flight generation
+   // already targets exactly these inputs, the edit is a no-op for the bake (shading-only edit, reverted
+   // edit, bake-irrelevant editor operation): let it finish instead of losing its progress. Same when the
+   // published bake is already up to date: keep it exactly as it is.
    uint64_t atlasKey = 0;
    uint64_t bakeKey = 0;
    ComputeBakeKeys(*extracted, atlasKey, bakeKey);
+   if (!m_dirtyForce && (m_state == State::Preparing || m_state == State::Baking) && m_prepared != nullptr && m_prepared->bakeKey == bakeKey)
+   {
+      PLOGI << "Bake revalidation: inputs unchanged, the in-flight bake already targets them and continues";
+      return;
+   }
    if (!m_dirtyForce && m_state == State::Complete && bakeKey == m_publishedBakeKey)
    {
       PLOGI << "Bake revalidation: bake inputs unchanged, keeping the published bake";
       return;
    }
    m_dirtyForce = false;
+
+   // The edit really affects the bake: the in-flight generation (if any) is now known to be useless
+   CancelInFlight();
+   m_cancel = nullptr;
 
    // The atlas depends only on render-space shapes, not poses: rigid moves/rotations keep it valid and the
    // costly xatlas charting/packing, receiver rasterization and mesh copies are reused, leaving only the
@@ -1165,9 +1180,10 @@ void BakeRuntime::Update(PinTable *table, const bool requested)
       m_stateStart = Clock::now();
    }
 
-   // While a revalidation is pending or being classified, the cancelled generation must not progress nor
-   // publish: it is frozen in place (a completed bake keeps being displayed unchanged) until BeginPrepare
-   // decides what the edit actually affects.
+   // While a revalidation is debouncing or being classified, publishing is frozen (a completed bake keeps
+   // being displayed unchanged) until BeginPrepare decides what the edit actually affects. The in-flight
+   // generation itself keeps computing: most edit bursts end with unchanged or compatible inputs, in which
+   // case it is still the right bake (see the in-flight key match in BeginPrepare).
    if (m_dirty)
    {
       if (SecondsSince(m_dirtyStart) < 0.5)

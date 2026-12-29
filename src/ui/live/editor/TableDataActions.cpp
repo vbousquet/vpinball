@@ -984,7 +984,7 @@ void TableDataActions::DeleteRenderProbe(RenderProbe *probe)
          table->RemoveRenderProbe(probe);
          table->SetNonUndoableDirty(SaveDirtyState::Dirty);
          if (editor.m_renderer != nullptr)
-            editor.m_renderer->MarkStaticsDirty();
+            editor.m_renderer->MarkStaticsDirty(false); // Probes only capture shading: they are not bake inputs
       });
 }
 

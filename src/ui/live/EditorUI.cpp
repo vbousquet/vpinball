@@ -40,6 +40,7 @@
 #include "plugins/VPXPlugin.h"
 
 #include "renderer/Anaglyph.h"
+#include "bake/BakeRuntime.h"
 #include "renderer/Renderer.h"
 #include "renderer/Sampler.h"
 #include "renderer/Texture.h"
@@ -122,6 +123,22 @@ EditorUI::EditorUI(LiveUI &liveUI)
             uiPart->EndDirectEdit(false);
       });
 
+   // The editor continuously overrides the parts' m_d visibility fields with the UI display state (see
+   // EditorUIPart::Render): bake extraction must see the authored visibility instead, or hiding a part in
+   // the outliner would remove it from the bake (wrong occlusion, wrong lighting) and invalidate it
+   if (m_renderer != nullptr && m_renderer->GetBakeRuntime() != nullptr)
+      m_renderer->GetBakeRuntime()->SetExtractionBracket(
+         [this]()
+         {
+            for (const auto &uiPart : m_editables)
+               uiPart->BeginDirectEdit();
+         },
+         [this]()
+         {
+            for (const auto &uiPart : m_editables)
+               uiPart->EndDirectEdit(false);
+         });
+
    ClearSelection();
    ImGuizmo::AllowAxisFlip(false);
 
@@ -171,6 +188,9 @@ void EditorUI::ToggleSnapping()
 
 EditorUI::~EditorUI()
 {
+   // The renderer outlives the editor: drop the extraction bracket before it dangles
+   if (m_renderer != nullptr && m_renderer->GetBakeRuntime() != nullptr)
+      m_renderer->GetBakeRuntime()->SetExtractionBracket(nullptr, nullptr);
    // The table outlives the editor (Player deletes the UI first)
    // Wait for a file operation in progress. A successful save still completes (OnSaved), other results are discarded
    if (m_fileOp != nullptr && m_fileOp->type == AsyncFileOp::Type::Save)

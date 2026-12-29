@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <unordered_map>
 
@@ -80,6 +81,13 @@ public:
    // bake input changed the published bake is kept as-is (zero work), if only positions changed the atlas
    // (xatlas charting/packing, mesh copies) is reused and only the raytracing is redone.
    void Invalidate(bool force = false); // force bypasses the unchanged-input shortcut (manual rebuild, bake setting changes)
+   // Optional bracket around scene extraction, e.g. so an editor can temporarily restore the authored part
+   // visibility that its display overrides hide in the part data (see EditorUI visibility overrides)
+   void SetExtractionBracket(std::function<void()> begin, std::function<void()> end)
+   {
+      m_extractionBegin = std::move(begin);
+      m_extractionEnd = std::move(end);
+   }
    void CancelInFlight(); // Request prompt cancellation without releasing published data (used during application shutdown)
    void Reset(); // Table/session changed: cancel and release all bake data
    // Synchronously extract the current static scene and start its asynchronous preparation, bypassing the edit
@@ -158,6 +166,7 @@ private:
    bool m_dirty = false;
    bool m_dirtyForce = false;
    std::chrono::steady_clock::time_point m_dirtyStart = std::chrono::steady_clock::now();
+   std::function<void()> m_extractionBegin, m_extractionEnd;
    // Last generation whose UV preparation fully completed, kept as the reuse candidate for later
    // revalidations independently of the in-flight generation (which is incomplete by definition). Without
    // it, edits chained while a rebake is still in flight would lose the atlas and fully reprepare.
