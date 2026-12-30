@@ -239,10 +239,10 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
       m_renderDevice->m_pbrDFG = std::make_shared<Sampler>(m_renderDevice, "PBR DFG LUT"s, BuildPBRDFGLUT(), true);
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_dfg, m_renderDevice->m_pbrDFG);
       // Forward+ clustered light list: CPU-built each frame, packed into an updatable RGBA32F texture
-      m_renderDevice->m_pbrLightListTex = bgfx::createTexture2D(256, 32, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_NONE);
+      m_renderDevice->m_pbrLightListTex = bgfx::createTexture2D(256, 64, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_NONE);
       bgfx::setName(m_renderDevice->m_pbrLightListTex, "PBR Light List");
       m_renderDevice->m_pbrLightList
-         = std::make_shared<Sampler>(m_renderDevice, "PBR Light List"s, SurfaceType::RT_DEFAULT, m_renderDevice->m_pbrLightListTex, bgfx::TextureFormat::RGBA32F, 256, 32, true);
+         = std::make_shared<Sampler>(m_renderDevice, "PBR Light List"s, SurfaceType::RT_DEFAULT, m_renderDevice->m_pbrLightListTex, bgfx::TextureFormat::RGBA32F, 256, 64, true);
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_lights, m_renderDevice->m_pbrLightList);
       m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, 0.f, 0.f, 0.f, 1.f);
       m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, 1.f, 0.f, 0.f, 0.f);
@@ -1641,21 +1641,22 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
 
 #if defined(ENABLE_BGFX)
 // Builds the Forward+ light list: a world-space XY cluster grid over the table bounds, packed into a RGBA32F
-// texture (256x32 texels): [0,768) light records ((pos,range), (radiance,bake light id + 1), then (emitter radius)),
-// [768,1280) grid cells (start,count), [1280,+) the light index list. The upload runs inside RenderFrame::Execute
+// texture (256x64 texels): [0,768) light records ((pos,range), (radiance,bake light id + 1), then (emitter radius)),
+// [768,1792) grid cells (start,count), [1792,+) the light index list. The upload runs inside RenderFrame::Execute
 // through a begin-of-frame command so it lands on the render thread.
 void Renderer::BuildPBRLightList()
 {
-   constexpr int texW = 256, texH = 32;
-   constexpr int maxLights = 256, gridBase = 768, indexBase = 1280;
+   constexpr int texW = 256, texH = 64;
+   constexpr int maxLights = 256, gridBase = 768, indexBase = 1792;
    constexpr int maxIndices = texW * texH - indexBase, maxPerCell = 16;
 
-   // Cell size adapts to the table bounds (>= 64 units) so any playfield fits the fixed 32x16 grid capacity
+   // Cell size adapts to the table bounds (>= 64 units) so any playfield fits the fixed 32x32 grid capacity.
+   // The finer grid prevents dense insert strings from saturating the 16-light cell budget when wide-range GI overlaps them.
    const float tableW = m_table->m_right - m_table->m_left;
    const float tableH = m_table->m_bottom - m_table->m_top;
-   const float cellSize = max(64.f, max(tableW / 32.f, tableH / 16.f));
+   const float cellSize = max(64.f, max(tableW / 32.f, tableH / 32.f));
    const int cellsX = clamp(static_cast<int>(ceilf(tableW / cellSize)), 1, 32);
-   const int cellsY = clamp(static_cast<int>(ceilf(tableH / cellSize)), 1, 16);
+   const int cellsY = clamp(static_cast<int>(ceilf(tableH / cellSize)), 1, 32);
    const int cellCount = cellsX * cellsY;
 
    // Intensity to linear radiance scale: intensity is the authored emission power, irradiance = intensity / (4.pi.d_m^2),
@@ -1763,7 +1764,7 @@ void Renderer::BuildPBRLightList()
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, m_table->m_left, m_table->m_top, 1.f / cellSize, (float)cellsX);
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, (float)cellsY, (float)lightCount, 0.f, 0.f);
    m_renderDevice->AddBeginOfFrameCmd([rd = m_renderDevice, data = std::move(texData)]()
-      { bgfx::updateTexture2D(rd->m_pbrLightListTex, 0, 0, 0, 0, 256, 32, bgfx::copy(data.data(), static_cast<uint32_t>(data.size() * sizeof(float)))); });
+      { bgfx::updateTexture2D(rd->m_pbrLightListTex, 0, 0, 0, 0, 256, 64, bgfx::copy(data.data(), static_cast<uint32_t>(data.size() * sizeof(float)))); });
 }
 #endif
 
@@ -3036,14 +3037,14 @@ int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic, 3=Baked
 {
    // We must evaluate this dynamically since AO scale and enabled/disable can be changed from script
    const AOMode selected = DecodeAOMode(m_disableAO, m_dynamicAO);
-   if (selected == AOMode::Disabled || !m_table->m_enableAO || m_table->m_AOScale == 0.f)
-      return 0;
-
    if (selected == AOMode::Baked)
    {
 #if defined(ENABLE_BGFX)
       // Baked environment shading is view independent (receivers sample the bake atlas directly),
       // so it works both with the static prepass and direct rendering (VR).
+      // The legacy table SSAO knobs (m_enableAO, m_AOScale) do not gate this mode: the bake carries
+      // direct-light occlusion besides ambient occlusion, so disabling it on an AO-less table would
+      // silently drop static light shadows. AO strength still scales the baked AO term when shading.
       return static_cast<int>(AOMode::Baked);
 #else
       // Without BGFX there is no baked environment shading: gracefully fall back to static SSAO when that path
@@ -3052,6 +3053,9 @@ int Renderer::GetAOMode() const // 0=Off, 1=Static, 2=Dynamic, 3=Baked
       return staticValid ? static_cast<int>(AOMode::Static) : 0;
 #endif
    }
+
+   if (selected == AOMode::Disabled || !m_table->m_enableAO || m_table->m_AOScale == 0.f)
+      return 0;
 
    // The SSAO implementations need depth readback. The existing implementation suffers from high
    // temporal artefacts that make it unsuitable for dynamic camera situations.
