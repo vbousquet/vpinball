@@ -5,7 +5,6 @@ Option Explicit
 ' Initial table created by fuzzel, jimmyfingers, jpsalas, toxie & unclewilly (in alphabetical order)
 ' Flipper primitives by zany
 ' Ball rolling sound script by jpsalas
-' Ball shadow by ninuzzu
 ' Ball control & ball dropping sound by rothbauerw
 ' DOF by arngrim
 ' Positional sound helper functions by djrobx
@@ -285,40 +284,6 @@ End Sub
 Sub RightFlipper_Animate()
     FlipperRSh.RotZ = RightFlipper.CurrentAngle
 End Sub
-
-'*****************************************
-'	ninuzzu's	BALL SHADOW
-'*****************************************
-Dim BallShadow
-BallShadow = Array (BallShadow1,BallShadow2,BallShadow3,BallShadow4,BallShadow5)
-
-Sub BallShadowUpdate_timer()
-    Dim BOT, b
-    BOT = GetBalls
-    ' hide shadow of deleted balls
-    If UBound(BOT)<(tnob-1) Then
-        For b = (UBound(BOT) + 1) to (tnob-1)
-            BallShadow(b).visible = 0
-        Next
-    End If
-    ' exit the Sub if no balls on the table
-    If UBound(BOT) = -1 Then Exit Sub
-    ' render the shadow for each ball (one shadow per ball, up to tnob)
-    Dim last : last = UBound(BOT) : If last > tnob - 1 Then last = tnob - 1
-    For b = 0 to last
-        BallShadow(b).X = BOT(b).X + (BOT(b).X - (Table1.Width/2)) * 1.25 / BallSize
-        BallShadow(b).Y = BOT(b).Y + 12
-        BallShadow(b).Size_X = 5 / 6.5 ' mesh has the former 6.5 x 5 part size baked in: scale back to 5 x 5
-        BallShadow(b).Size_Y = 1
-        If BOT(b).Z > 20 Then
-            BallShadow(b).visible = 1
-        Else
-            BallShadow(b).visible = 0
-        End If
-    Next
-End Sub
-
-
 
 '************************************
 ' What you need to add to your table
