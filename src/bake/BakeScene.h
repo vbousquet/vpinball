@@ -69,6 +69,8 @@ struct BakeScene
       size_t skippedInvisibleCount = 0;
       size_t skippedUnsupportedCount = 0;
       size_t skippedEmptyCount = 0;
+      size_t skippedRoomSpaceCount = 0;
+      size_t skippedOutsidePlayfieldCount = 0;
       size_t lightCount = 0;
       vector<string> unsupportedPartNames;
    };

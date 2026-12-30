@@ -1387,3 +1387,47 @@ TEST_CASE("Bake UV importance weighting reallocates texel density by orientation
    REQUIRE(uniformWall > 0.0);
    CHECK(sqrt(uniformGround / uniformWall) == doctest::Approx(1.0).epsilon(0.05));
 }
+
+TEST_CASE("Bake scene extraction excludes parts outside the playfield volume")
+{
+   PinTable *const table = CreateTestTable();
+   table->m_right = 952.f;
+   table->m_bottom = 2162.f;
+   auto makeQuadPrimitive = [&table](const float z, const char *name)
+   {
+      Primitive *const prim = Primitive::COMCreate();
+      prim->Init(100.f, 100.f, false);
+      prim->SetName(name);
+      prim->m_d.m_staticRendering = true;
+      prim->m_d.m_visible = true;
+      prim->m_d.m_vSize = Vertex3Ds(1.f, 1.f, 1.f);
+      prim->m_mesh.m_vertices.clear();
+      prim->m_mesh.m_indices.clear();
+      prim->m_mesh.m_vertices.push_back({ -5.f, -5.f, z, 0.f, 0.f, 1.f, 0.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 5.f, -5.f, z, 0.f, 0.f, 1.f, 1.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 5.f, 5.f, z, 0.f, 0.f, 1.f, 1.f, 1.f });
+      prim->m_mesh.m_vertices.push_back({ -5.f, 5.f, z, 0.f, 0.f, 1.f, 0.f, 1.f });
+      prim->m_mesh.m_indices.insert(prim->m_mesh.m_indices.end(), { 0, 1, 2, 0, 2, 3 });
+      table->AddPart(prim);
+      return prim;
+   };
+   // Inside the volume: on the playfield surface
+   makeQuadPrimitive(0.f, "InsideLow");
+   // Inside the volume: below the playfield within one glass height (lower playfield level)
+   makeQuadPrimitive(-100.f, "InsideLower");
+   // Outside: far above the glass (210 VPU authored default)
+   makeQuadPrimitive(2000.f, "AboveGlass");
+   // Outside: far beyond the table rect side
+   {
+      Primitive *const prim = makeQuadPrimitive(0.f, "FarSide");
+      prim->m_d.m_vPosition.x = 100000.f;
+   }
+
+   const std::unique_ptr<BakeScene> scene = BakeScene::Extract(table);
+   REQUIRE(scene != nullptr);
+   CHECK(scene->stats.skippedOutsidePlayfieldCount == 2);
+   CHECK(scene->stats.skippedRoomSpaceCount == 0);
+   // Only the two in-volume quads survive (2 triangles each)
+   CHECK(scene->indices.size() / 3 == 4);
+   table->Release();
+}

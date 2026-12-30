@@ -128,6 +128,9 @@ TEST_CASE("Light part")
 
    SUBCASE("PBR light extraction for direct light baking")
    {
+      // Extraction filters emitters outside the playfield volume: give the bare test table real dimensions
+      table->m_right = 952.f;
+      table->m_bottom = 2162.f;
       Light* const light = Light::COMCreate();
       light->Init(100.f, 200.f, false);
       light->SetName("BakedPbrLight");

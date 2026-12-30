@@ -219,8 +219,6 @@ void TransformVertices(vector<Vertex3D_NoTex2> &verts, const Matrix3D &spaceTran
    }
 }
 
-bool IsTransparent(const BakeScene &scene, const int materialIndex) { return materialIndex >= 0 && scene.materials[materialIndex].opacityActive; }
-
 void ClassifySpan(BakeScene &scene, const int spanIndex, const bool receiver, const bool occluder)
 {
    if (spanIndex < 0)
@@ -311,9 +309,10 @@ void ExtractRamp(Extractor &ex, Ramp *ramp, const Matrix3D &spaceTransform, cons
       BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
       span.materialIndex = ex.MaterialIndex(ramp->m_ptable->GetMaterial(ramp->m_d.m_szMaterial));
       span.baseTextureIndex = ex.TextureIndex(ramp->m_ptable->GetImage(ramp->m_d.m_szImage));
-      // Ramps do not animate. Transparent ramps are dynamically rendered for sorting/blending but
-      // remain useful AO occluders; they are not screen-space receivers in v1.
-      ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+      // Ramps do not animate. Transparent ramps are dynamically rendered for sorting/blending, but
+      // transparency only means they do not write depth: they are still lit and shadowed surfaces,
+      // so they are receivers like any other part (and spectral-transmitting occluders as well).
+      ClassifySpan(ex.m_scene, spanIndex, true, true);
    }
 }
 
@@ -337,7 +336,7 @@ void ExtractSurface(Extractor &ex, Surface *surface, const Matrix3D &spaceTransf
          BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
          span.materialIndex = ex.MaterialIndex(surface->m_ptable->GetMaterial(surface->m_d.m_szTopMaterial));
          span.baseTextureIndex = ex.TextureIndex(surface->m_ptable->GetImage(surface->m_d.m_szImage));
-         ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+         ClassifySpan(ex.m_scene, spanIndex, true, true);
       }
    }
    if (surface->m_d.m_sideVisible && !sideBuf.empty())
@@ -351,7 +350,7 @@ void ExtractSurface(Extractor &ex, Surface *surface, const Matrix3D &spaceTransf
          BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
          span.materialIndex = ex.MaterialIndex(surface->m_ptable->GetMaterial(surface->m_d.m_szSideMaterial));
          span.baseTextureIndex = ex.TextureIndex(surface->m_ptable->GetImage(surface->m_d.m_szSideImage));
-         ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+         ClassifySpan(ex.m_scene, spanIndex, true, true);
       }
    }
 }
@@ -373,7 +372,7 @@ void ExtractBumper(Extractor &ex, Bumper *bumper, const Matrix3D &spaceTransform
       BakeScene::PartSpan &span = ex.m_scene.parts[spanIndex];
       const string &materialName = sub.part == 0 ? bumper->m_d.m_szBaseMaterial : bumper->m_d.m_szCapMaterial;
       span.materialIndex = ex.MaterialIndex(bumper->m_ptable->GetMaterial(materialName));
-      ClassifySpan(ex.m_scene, spanIndex, !IsTransparent(ex.m_scene, span.materialIndex), true);
+      ClassifySpan(ex.m_scene, spanIndex, true, true);
    }
 }
 
@@ -440,7 +439,8 @@ void ExtractLight(Extractor &ex, Light *light, const Matrix3D &spaceTransform, c
       }
    }
 
-   // Bulb shell: translucent attenuating occluder. Like the other transparent parts, it is not a receiver in v1.
+   // Bulb shell: translucent attenuating occluder. Like the other transparent parts, it is still
+   // a lit and shadowed surface, so it receives as well.
    {
       vector<Vertex3D_NoTex2> verts;
       CopyMeshArray(bulbLight, verts, light->m_d.m_meshRadius, light->m_d.m_vCenter, bulbZ);
@@ -451,7 +451,7 @@ void ExtractLight(Extractor &ex, Light *light, const Matrix3D &spaceTransform, c
       if (spanIndex >= 0)
       {
          ex.m_scene.parts[spanIndex].materialIndex = ex.AddMaterial(0.2f, true);
-         ClassifySpan(ex.m_scene, spanIndex, false, true);
+         ClassifySpan(ex.m_scene, spanIndex, true, true);
       }
    }
 }
@@ -463,6 +463,23 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
    auto scene = std::make_unique<BakeScene>();
    Extractor ex(*scene);
    uint32_t nextStableKey = 1;
+
+   // The bake targets the playfield action: parts authored in a non-playfield reference space (the
+   // VR room and everything grouped with it) are left out entirely, as receivers, occluders and
+   // light emitters alike. Triangle-level exclusion by the playfield volume happens after
+   // extraction below; light emitters outside it are dropped here directly. The volume is the
+   // table rect extruded vertically from one glass height below the playfield (so that lower
+   // playfield levels stay in) up to the glass (nothing physical extends beyond it); the
+   // horizontal margin covers parts sitting flush on the rect boundary like cabinet walls.
+   // (floored so that a degenerate authored glass height cannot strip the whole table volume)
+   const float glassHeight = max(max(table->m_glassBottomHeight, table->m_glassTopHeight), INCHESTOVPU(2.f));
+   const float volumeMarginXY = INCHESTOVPU(1.f);
+   const float volumeMinX = table->m_left - volumeMarginXY;
+   const float volumeMaxX = table->m_right + volumeMarginXY;
+   const float volumeMinY = table->m_top - volumeMarginXY;
+   const float volumeMaxY = table->m_bottom + volumeMarginXY;
+   const float volumeMinZ = -glassHeight;
+   const float volumeMaxZ = glassHeight;
 
    for (IEditable *part : table->GetParts())
    {
@@ -491,6 +508,11 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       if (!props->m_visible)
       {
          scene->stats.skippedInvisibleCount++;
+         continue;
+      }
+      if (part->GetReferenceSpace() != VPX::SpaceReference::Playfield)
+      {
+         scene->stats.skippedRoomSpaceCount++;
          continue;
       }
 
@@ -523,7 +545,8 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
             entry.intensity = intensity;
             entry.falloff = light->m_d.m_falloff;
             entry.emitterRadius = max(light->m_d.m_lightRadius, 0.f);
-            scene->lights.push_back(entry);
+            if (pos.x >= volumeMinX && pos.x <= volumeMaxX && pos.y >= volumeMinY && pos.y <= volumeMaxY && pos.z >= volumeMinZ && pos.z <= volumeMaxZ)
+               scene->lights.push_back(entry);
          }
       }
 
@@ -551,6 +574,60 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       else
          scene->stats.partCount++;
    }
+
+   // Per-triangle playfield volume filtering. Triangle granularity (rather than whole parts) is
+   // required because large meshes regularly straddle the volume boundary: any triangle outside
+   // the play area is dropped, inside ones are kept. The centroid test matches how the bake
+   // samples the surface: a triangle is baked where its body lies. Vertices of dropped triangles
+   // stay in the vertex pool (unreferenced, so inert for raytracing and rasterization) to avoid
+   // reindexing the scene; spans left empty are dropped entirely.
+   vector<uint32_t> filteredIndices;
+   vector<uint32_t> filteredTriPartIndex;
+   vector<BakeScene::PartSpan> filteredParts;
+   filteredIndices.reserve(scene->indices.size());
+   filteredTriPartIndex.reserve(scene->triPartIndex.size());
+   filteredParts.reserve(scene->parts.size());
+   scene->stats.receiverTriangleCount = 0;
+   scene->stats.occluderTriangleCount = 0;
+   for (const BakeScene::PartSpan &span : scene->parts)
+   {
+      const uint32_t newSpanIndex = static_cast<uint32_t>(filteredParts.size());
+      const uint32_t firstNewIndex = static_cast<uint32_t>(filteredIndices.size());
+      for (uint32_t index = span.firstIndex; index < span.firstIndex + span.indexCount; index += 3)
+      {
+         const Vertex3D_NoTex2 &v0 = scene->vertices[scene->indices[index]];
+         const Vertex3D_NoTex2 &v1 = scene->vertices[scene->indices[index + 1]];
+         const Vertex3D_NoTex2 &v2 = scene->vertices[scene->indices[index + 2]];
+         const float cx = (v0.x + v1.x + v2.x) / 3.f;
+         const float cy = (v0.y + v1.y + v2.y) / 3.f;
+         const float cz = (v0.z + v1.z + v2.z) / 3.f;
+         if (cx < volumeMinX || cx > volumeMaxX || cy < volumeMinY || cy > volumeMaxY || cz < volumeMinZ || cz > volumeMaxZ)
+            continue;
+         filteredIndices.push_back(scene->indices[index]);
+         filteredIndices.push_back(scene->indices[index + 1]);
+         filteredIndices.push_back(scene->indices[index + 2]);
+         filteredTriPartIndex.push_back(newSpanIndex);
+      }
+      const uint32_t newIndexCount = static_cast<uint32_t>(filteredIndices.size()) - firstNewIndex;
+      if (newIndexCount == 0)
+      {
+         if (span.indexCount != 0)
+            scene->stats.skippedOutsidePlayfieldCount++;
+         continue;
+      }
+      BakeScene::PartSpan copy = span;
+      copy.firstIndex = firstNewIndex;
+      copy.indexCount = newIndexCount;
+      filteredParts.push_back(copy);
+      const size_t triangles = newIndexCount / 3;
+      if (span.receiver)
+         scene->stats.receiverTriangleCount += triangles;
+      if (span.occluder)
+         scene->stats.occluderTriangleCount += triangles;
+   }
+   scene->indices = std::move(filteredIndices);
+   scene->triPartIndex = std::move(filteredTriPartIndex);
+   scene->parts = std::move(filteredParts);
 
    scene->stats.vertexCount = scene->vertices.size();
    scene->stats.triangleCount = scene->indices.size() / 3;
