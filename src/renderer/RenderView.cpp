@@ -1097,19 +1097,9 @@ void RenderView::RenderDynamics()
    m_prevFrameViewProjValid = true;
    rd->m_ballShader->SetMatrix(ShaderUniform::matPrevViewProj, &matPrevViewProj[0], nEyes);
 
-   // Update ball pos uniforms
+   // Update ball pos uniforms (shared with the Forward+ per-light culling, see CollectVisibleShadowBalls)
    vec4 balls[MAX_BALL_SHADOW];
-   int p = 0;
-   for (size_t i = 0; i < g_pplayer->m_vball.size() && p < MAX_BALL_SHADOW; i++)
-   {
-      Ball* const pball = g_pplayer->m_vball[i];
-      if (!pball->m_d.m_visible)
-         continue;
-      balls[p] = vec4(pball->GetPosition(), pball->GetRadius());
-      p++;
-   }
-   for (; p < MAX_BALL_SHADOW; p++)
-      balls[p] = vec4(-1000.f, -1000.f, -1000.f, 0.0f);
+   CollectVisibleShadowBalls(balls, MAX_BALL_SHADOW);
    rd->m_lightShader->SetFloat4v(ShaderUniform::balls, balls, MAX_BALL_SHADOW);
    rd->m_basicShader->SetFloat4v(ShaderUniform::balls, balls, MAX_BALL_SHADOW);
    rd->m_flasherShader->SetFloat4v(ShaderUniform::balls, balls, MAX_BALL_SHADOW);

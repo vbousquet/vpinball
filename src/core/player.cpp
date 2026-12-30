@@ -107,6 +107,23 @@ extern marker_series series;
 
 using namespace VPX;
 
+int CollectVisibleShadowBalls(vec4 *const out, const int maxCount)
+{
+   int count = 0;
+   if (g_pplayer != nullptr)
+      for (size_t i = 0; i < g_pplayer->m_vball.size() && count < maxCount; i++)
+      {
+         Ball *const pball = g_pplayer->m_vball[i];
+         if (!pball->m_d.m_visible)
+            continue;
+         out[count] = vec4(pball->GetPosition(), pball->GetRadius());
+         count++;
+      }
+   for (int p = count; p < maxCount; p++)
+      out[p] = vec4(-1000.f, -1000.f, -1000.f, 0.0f);
+   return count;
+}
+
 //
 
 #if (defined(_M_IX86) || defined(_M_X64) || defined(_M_AMD64) || defined(__i386__) || defined(__i386) || defined(__i486__) || defined(__i486) || defined(i386) || defined(__x86_64__))

@@ -79,6 +79,13 @@ enum ProfilingMode
 
 ////////////////////////////////////////////////////////////////////////////////
 
+class Ball;
+
+// Collects the visible balls for the analytic ball shadow evaluation, ordered exactly as the per-frame
+// shader uniform upload expects them (the Forward+ per-light culling bitmasks index this same list).
+// Returns the ball count (capped at maxCount), each entry being (position.xyz, radius), or radius 0 padding.
+int CollectVisibleShadowBalls(vec4 *out, int maxCount);
+
 class Player final
 {
    // The session lifecycle is implemented by the session object, reaching host services through the player

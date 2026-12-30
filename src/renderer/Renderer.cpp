@@ -4,6 +4,7 @@
 #include "Renderer.h"
 
 #include "core/VPApp.h"
+#include "core/player.h"
 #include "core/VPXPluginAPIImpl.h"
 #include "math/bluenoise.h"
 #include "math/math.h"
@@ -1641,9 +1642,9 @@ void Renderer::DrawWireframe(IEditable* const renderable, const vec4& fillColor,
 
 #if defined(ENABLE_BGFX)
 // Builds the Forward+ light list: a world-space XY cluster grid over the table bounds, packed into a RGBA32F
-// texture (256x64 texels): [0,768) light records ((pos,range), (radiance,bake light id + 1), then (emitter radius)),
-// [768,1792) grid cells (start,count), [1792,+) the light index list. The upload runs inside RenderFrame::Execute
-// through a begin-of-frame command so it lands on the render thread.
+// texture (256x64 texels): [0,768) light records ((pos,range), (radiance,bake light id + 1), then (emitter radius,
+// analytic ball shadow mask)), [768,1792) grid cells (start,count), [1792,+) the light index list. The upload runs
+// inside RenderFrame::Execute through a begin-of-frame command so it lands on the render thread.
 void Renderer::BuildPBRLightList()
 {
    constexpr int texW = 256, texH = 64;
@@ -1671,7 +1672,15 @@ void Renderer::BuildPBRLightList()
       float emitterRadius;
       vec4 radiance;
       int index;
+      unsigned int ballMask;
    };
+
+   // Analytic ball shadows: per-light culling bitmask (bit i = ball i of the shared list, see the matching
+   // uniform upload in RenderView). A ball can only shadow points it sits in front of, and lit points are
+   // within the light range: balls farther than range + radius never shadow anything for this light.
+   constexpr int maxShadowBalls = 16; // NUM_BALLS in the shaders
+   vec4 shadowBalls[maxShadowBalls];
+   const int shadowBallCount = CollectVisibleShadowBalls(shadowBalls, maxShadowBalls);
    LightEntry entries[maxLights];
    int lightCount = 0;
    vector<uint8_t> counts(cellCount, 0);
@@ -1705,6 +1714,14 @@ void Renderer::BuildPBRLightList()
       const int bakeIndex = m_bakeRuntime != nullptr ? m_bakeRuntime->GetBakeLightIndex(light, &e.pos) : -1;
       e.radiance = vec4(tint.x * radiance, tint.y * radiance, tint.z * radiance, bakeIndex >= 0 ? static_cast<float>(bakeIndex + 1) : 0.f);
       e.index = lightCount;
+      e.ballMask = 0;
+      for (int b = 0; b < shadowBallCount; b++)
+      {
+         const float dx = shadowBalls[b].x - e.pos.x, dy = shadowBalls[b].y - e.pos.y, dz = shadowBalls[b].z - e.pos.z;
+         const float reach = e.range + shadowBalls[b].w;
+         if (dx * dx + dy * dy + dz * dz < reach * reach)
+            e.ballMask |= (1u << b);
+      }
       lightCount++;
 
       // Bucket into all cells overlapped by the light range (cell count caps at maxPerCell lights)
@@ -1743,6 +1760,7 @@ void Renderer::BuildPBRLightList()
       rec[6] = e.radiance.z;
       rec[7] = e.radiance.w;
       rec[8] = e.emitterRadius;
+      rec[9] = static_cast<float>(e.ballMask);
       const int x0 = clamp(static_cast<int>(floorf((e.pos.x - e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
       const int x1 = clamp(static_cast<int>(floorf((e.pos.x + e.range - m_table->m_left) / cellSize)), 0, cellsX - 1);
       const int y0 = clamp(static_cast<int>(floorf((e.pos.y - e.range - m_table->m_top) / cellSize)), 0, cellsY - 1);

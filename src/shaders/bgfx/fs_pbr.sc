@@ -173,9 +173,9 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
 
 // Forward+ clustered direct lighting. The CPU builds a world-space XY grid over the table bounds each
 // frame and packs it into tex_pbr_lights (RGBA32F, 256 texels wide, texel fetch):
-// [0,768)    light records, 3 texels each: (pos.xyz, range), (radiance.rgb, bake light id + 1), then (emitter radius)
-// [768,1280) grid cells: (start, count) into the index list
-// [1280,+)   light index list
+// [0,768)    light records, 3 texels each: (pos.xyz, range), (radiance.rgb, bake light id + 1), then (emitter radius, ball shadow mask)
+// [768,1792) grid cells: (start, count) into the index list
+// [1792,+)   light index list
 // World-space evaluation (v_tablePos): view independent, a single grid serves both stereo eyes.
 vec4 pbr_light_texel(const int idx)
 {
@@ -214,7 +214,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    vec3 acc = vec3_splat(0.0);
    for (int i = 0; i < count; i++)
    {
-      const int li = int(pbr_light_texel(1280 + start + i).x);
+      const int li = int(pbr_light_texel(1792 + start + i).x);
       const vec4 lPos = pbr_light_texel(li * 3);
       const vec4 lRad = pbr_light_texel(li * 3 + 1);
       const vec4 lShape = pbr_light_texel(li * 3 + 2);
@@ -272,7 +272,11 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       #ifdef BAKE_UV
          bakedVisibility = pbr_baked_light_visibility(lRad.a, bakeLightWeight, bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11, bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);
       #endif
-      const vec3 light = lCol * (x * x / dist2) * bakedVisibility;
+      vec3 light = lCol * (x * x / dist2) * bakedVisibility;
+      // Analytic ball shadows, culled per light on the CPU (lShape.y bitmask): only balls that can shadow
+      // a surface inside this light's range are tested. Penumbra width derives from the emitter radius.
+      BRANCH if (lShape.y > 0.5)
+         light *= get_light_ball_shadow_masked(lPos.xyz, -dl, sqrt(dist2), lShape.x, lShape.y);
       // A partly visible emitter must not be culled merely because its center sits below the geometric horizon.
       const float gNdotLSpecRaw = dot(wNg, lSpec);
       const float gFadeSpec = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLSpecRaw * 20.0);

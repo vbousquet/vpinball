@@ -7,6 +7,38 @@
 uniform vec4 balls[NUM_BALLS];
 uniform vec4 lightRadius; // single float, passed as vec4 (BGFX does not support float uniforms)
 
+// Raytraced ball shadows, culled per light: only the balls whose bit is set in the mask are tested
+// (bit i = ball i, integer-valued float). The mask early-outs at the highest set bit. light_r is the
+// emitter radius driving the penumbra width.
+float get_light_ball_shadow_masked(const vec3 light_pos, const vec3 light_dir, const float light_dist, const float light_r, float mask)
+{
+	float result = 1.0;
+	for (int i = 0; i < NUM_BALLS; i++)
+	{
+		BRANCH if (mask < 0.5) // highest set bit consumed: nothing left to test
+			return result;
+		const float inMask = mod(mask, 2.0);
+		mask = floor(mask * 0.5);
+		const float ball_r = balls[i].w;
+		BRANCH if (inMask > 0.5 && ball_r > 0.0)
+		{
+			const vec3 ball_pos = balls[i].xyz;
+			const vec3 light_ball_ray = ball_pos - light_pos;
+			const float dot_lbr_lr_divld = dot(light_ball_ray, light_dir) / (light_dist * light_dist);
+			// Don't cast shadow behind the light or before occluder
+			BRANCH if (dot_lbr_lr_divld > 0.0 && dot_lbr_lr_divld < 1.0)
+			{
+				const vec3 dist = light_ball_ray - dot_lbr_lr_divld * light_dir;
+				const float d2 = length(dist);
+				const float smoothness = light_r - light_r * dot_lbr_lr_divld;
+				const float light_inside_ball_sqr = saturate((light_ball_ray.x*light_ball_ray.x + light_ball_ray.y*light_ball_ray.y)/(ball_r*ball_r)); // fade to 1 if light inside ball
+				result *= 1.0 + light_inside_ball_sqr*(-1.0 + 0.1 + 0.9 * smoothstep(ball_r-smoothness, ball_r+smoothness, d2));
+			}
+		}
+	}
+	return result;
+}
+
 // Raytraced ball shadows
 float get_light_ball_shadow(const vec3 light_pos, const vec3 light_dir, const float light_dist)
 {
