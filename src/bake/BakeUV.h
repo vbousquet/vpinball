@@ -19,6 +19,11 @@ struct BakeUvOptions
    // only repeat the much cheaper packing step.
    uint32_t maxDimension = 0;
    int maxAttempts = 5;
+   // Upper bound of the adaptive density increase. When packing leaves headroom in the dimension
+   // budget, packing is retried at an increased texel density (up to this bound) so that shadow
+   // detail scales with the available atlas resolution instead of staying fixed at the request.
+   // Zero disables the increase: the requested density is the exact target.
+   float maxTexelsPerUnit = 0.f;
    // Chart generation control (xatlas ChartOptions). When true, charts are forced to split along
    // the authored texture UV seams; those seams exist for tiling base textures and usually have
    // nothing to do with lighting continuity, so respecting them fragments the bake atlas into

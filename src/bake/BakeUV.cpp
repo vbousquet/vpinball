@@ -181,6 +181,11 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
       packOptions.bilinear = true;
       packOptions.blockAlign = options.blockAlign;
       packOptions.bruteForce = false;
+      // When non-zero, packing may also grow the texel density toward this bound to use the
+      // dimension budget: shadow detail is limited by the texel pitch, so an atlas that fits with
+      // headroom is wasted precision. The increase targets a slightly emptier atlas than the
+      // reduction to avoid oscillating across the budget boundary.
+      const float densityCeiling = options.maxTexelsPerUnit > 0.f ? options.maxTexelsPerUnit : options.texelsPerUnit;
       for (int attempt = 0; attempt < max(1, options.maxAttempts); attempt++)
       {
          xatlas::PackCharts(atlas, packOptions);
@@ -190,16 +195,32 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
             xatlas::Destroy(atlas);
             return result;
          }
-         if (options.maxDimension == 0 || max(atlas->width, atlas->height) <= options.maxDimension || attempt + 1 >= max(1, options.maxAttempts))
+         if (options.maxDimension == 0 || attempt + 1 >= max(1, options.maxAttempts))
             break;
-         PLOGI << "Bake UV attempt " << (attempt + 1) << " produced a " << atlas->width << 'x' << atlas->height << " atlas (" << atlas->chartCount << " charts, utilization "
-               << (atlas->atlasCount > 0 && atlas->utilization != nullptr ? atlas->utilization[0] : 0.f) << ") exceeding the " << options.maxDimension << " texel limit";
-         // Chart images scale with the texel density but their fixed padding border does not, so
-         // atlas dimensions shrink sub-linearly in texelsPerUnit. Correcting with the empirically
-         // measured exponent (~0.55 for fragmented receiver meshes) converges in one or two retries
-         // where a linear correction would need twice as many.
-         const float scale = static_cast<float>(options.maxDimension) * 0.92f / static_cast<float>(max(atlas->width, atlas->height));
-         packOptions.texelsPerUnit *= clamp(powf(scale, 1.8f), 0.3f, 0.95f);
+         const uint32_t dim = max(atlas->width, atlas->height);
+         if (dim > options.maxDimension)
+         {
+            PLOGI << "Bake UV attempt " << (attempt + 1) << " produced a " << atlas->width << 'x' << atlas->height << " atlas (" << atlas->chartCount << " charts, utilization "
+                  << (atlas->atlasCount > 0 && atlas->utilization != nullptr ? atlas->utilization[0] : 0.f) << ") exceeding the " << options.maxDimension << " texel limit";
+            // Chart images scale with the texel density but their fixed padding border does not, so
+            // atlas dimensions shrink sub-linearly in texelsPerUnit. Correcting with the empirically
+            // measured exponent (~0.55 for fragmented receiver meshes) converges in one or two retries
+            // where a linear correction would need twice as many.
+            const float scale = static_cast<float>(options.maxDimension) * 0.92f / static_cast<float>(dim);
+            packOptions.texelsPerUnit *= clamp(powf(scale, 1.8f), 0.3f, 0.95f);
+            continue;
+         }
+         if (packOptions.texelsPerUnit >= densityCeiling)
+            break;
+         const float scaleUp = static_cast<float>(options.maxDimension) * 0.85f / static_cast<float>(dim);
+         if (scaleUp < 1.08f)
+            break;
+         const float increased = min(packOptions.texelsPerUnit * powf(scaleUp, 1.8f), densityCeiling);
+         if (increased <= packOptions.texelsPerUnit * 1.05f)
+            break;
+         PLOGI << "Bake UV attempt " << (attempt + 1) << " produced a " << atlas->width << 'x' << atlas->height << " atlas (" << atlas->chartCount << " charts) with headroom in the "
+               << options.maxDimension << " texel budget: increasing texel density from " << packOptions.texelsPerUnit << " to " << increased;
+         packOptions.texelsPerUnit = increased;
       }
       if (cancel != nullptr && cancel->load(std::memory_order_acquire))
       {

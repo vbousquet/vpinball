@@ -407,6 +407,17 @@ void GraphicSettingsPage::BuildPage()
       [this]() { return (int)m_player->m_renderer->GetPFReflectionMode(); }, //
       [this](int, int v) { m_player->m_renderer->SetPFReflectionMode((RenderProbe::ReflectionMode)v); }));
 
+   // Directly persisted like the other performance settings; applied live since the bake dimension
+   // is part of the bake invalidation key, so dirtying the statics rebakes at the new atlas size.
+   AddItem(std::make_unique<InGameUIItem>( //
+      Settings::m_propPlayer_BakeAtlasMaxDimension, //
+      [this]() { return g_settingsService.GetActiveSettings().GetPlayer_BakeAtlasMaxDimension(); }, //
+      [this](int, int v)
+      {
+         g_settingsService.GetActiveSettings().SetPlayer_BakeAtlasMaxDimension(v, false);
+         m_player->m_renderer->MarkStaticsDirty(true);
+      }));
+
    // TODO this property is directly persisted. It does not follow the overall UI design: App/Table/Live state => Implement live state (will also enable table override)
    // Maybe setup a combo with a few preset values ?
    AddItem(std::make_unique<InGameUIItem>( //

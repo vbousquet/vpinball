@@ -16,6 +16,10 @@
 #include "renderer/Shader.h"
 #include "renderer/VertexBuffer.h"
 
+#if defined(ENABLE_BGFX)
+#include <bgfx/bgfx.h>
+#endif
+
 namespace
 {
 
@@ -27,7 +31,18 @@ using Clock = std::chrono::steady_clock;
 // smaller budget makes the bake visibly blurrier than on simpler tables. The atlas-sized GPU
 // textures scale with the atlas actually produced, so the budget only costs memory when content
 // needs it; density reduction retries in BakeUV remain the last resort for truly extreme content.
-constexpr uint32_t kAtlasMaxDimension = 4096;
+// The budget itself is a user quality setting (memory/bake-time tradeoff), clamped to the texture
+// dimension the active GPU backend supports.
+uint32_t EffectiveAtlasMaxDimension(const PinTable *table)
+{
+   uint32_t dimension = table->GetSettings().GetPlayer_BakeAtlasMaxDimension() == 0 ? 4096u : 8192u;
+#if defined(ENABLE_BGFX)
+   const bgfx::Caps *caps = bgfx::getCaps();
+   if (caps != nullptr && caps->limits.maxTextureSize != 0)
+      dimension = min(dimension, static_cast<uint32_t>(caps->limits.maxTextureSize));
+#endif
+   return dimension;
+}
 constexpr uint32_t kHemisphereSamples = 64;
 constexpr uint32_t kSamplesPerChunk = 8;
 constexpr uint32_t kSampleChunks = kHemisphereSamples / kSamplesPerChunk;
@@ -102,6 +117,9 @@ struct BakeRuntime::PreparedData
    // reuses the atlas of when positions changed but shapes did not (xatlas charting/packing skipped).
    uint64_t atlasKey = 0;
    uint64_t bakeKey = 0;
+   // Atlas dimension budget this generation was prepared for (user quality setting, GPU-clamped);
+   // folded into the atlas key so changing it invalidates the atlas like a shape change would.
+   uint32_t atlasMaxDimension = 4096;
    std::shared_ptr<const PreparedData> reuseFrom;
    // Initial atlas textures allocated and filled on the prepare worker thread (they are large and their
    // initialization cost must not stall the game thread); PublishPreparedData only wraps them in samplers.
@@ -256,8 +274,12 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
    {
       BakeUvOptions uvOptions;
       uvOptions.texelsPerUnit = 0.25f;
+      // Past one texel per VP unit the pitch is below the penumbra width of typical emitters and
+      // below the on-screen pixel scale, so additional density has no visual effect: adaptive
+      // filling of the atlas budget stops there.
+      uvOptions.maxTexelsPerUnit = 1.f;
       uvOptions.padding = 2;
-      uvOptions.maxDimension = kAtlasMaxDimension;
+      uvOptions.maxDimension = prepared->atlasMaxDimension;
       // Density retries happen inside UV generation: chart computation is density-independent and
       // dominates the cost, so only the cheap packing step is repeated there.
       uv = BakeUV::Generate(*prepared->scene, uvOptions, cancel, &prepared->prepareProgress);
@@ -270,7 +292,7 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       prepared->done.store(true, std::memory_order_release);
       return;
    }
-   if (max(uv.width, uv.height) > kAtlasMaxDimension)
+   if (max(uv.width, uv.height) > prepared->atlasMaxDimension)
    {
       prepared->error = "Bake UV atlas exceeds the maximum dimension"s;
       prepared->prepareSeconds = SecondsSince(prepareStart);
@@ -816,9 +838,11 @@ void BakeRuntime::BeginPrepare(PinTable *table)
    // already targets exactly these inputs, the edit is a no-op for the bake (shading-only edit, reverted
    // edit, bake-irrelevant editor operation): let it finish instead of losing its progress. Same when the
    // published bake is already up to date: keep it exactly as it is.
+   const uint32_t atlasMaxDimension = EffectiveAtlasMaxDimension(table);
    uint64_t atlasKey = 0;
    uint64_t bakeKey = 0;
    ComputeBakeKeys(*extracted, atlasKey, bakeKey);
+   atlasKey ^= 0x9E3779B97F4A7C15ull * static_cast<uint64_t>(atlasMaxDimension);
    if (!m_dirtyForce && (m_state == State::Preparing || m_state == State::Baking) && m_prepared != nullptr && m_prepared->bakeKey == bakeKey)
    {
       PLOGI << "Bake revalidation: inputs unchanged, the in-flight bake already targets them and continues";
@@ -863,6 +887,7 @@ void BakeRuntime::BeginPrepare(PinTable *table)
    prepared->extractionSeconds = extractionSeconds;
    prepared->atlasKey = atlasKey;
    prepared->bakeKey = bakeKey;
+   prepared->atlasMaxDimension = atlasMaxDimension;
    prepared->reuseFrom = reuseFrom;
    if (reuseFrom != nullptr)
       PLOGI << "Bake revalidation: shapes unchanged, reusing the atlas and rebaking the lighting only";
