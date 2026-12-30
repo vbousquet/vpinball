@@ -404,18 +404,23 @@ void main() {
    else
    {
       const vec3 kd = saturate(vec3_splat(1.0) - W);
+      const vec3 wN = mul(vec4(N, 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
+      const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
+      // Analytic occlusion of the environment by the balls: exact horizon-clipped cap occlusion for
+      // diffuse, smoothstep cone-cone visibility against the reflection direction for specular, the
+      // lobe growing with roughness. The geometric normal sets the horizon plane.
+      const vec3 wR = mul(vec4(reflect(-V, N), 0.0), mView).xyz;
+      const vec2 ballEnv = get_ball_env_occlusion(v_tablePos, wNg, wR, roughness * (PI * 0.25));
       #ifdef STEREO
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG);
+         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG) * ballEnv.x;
       #else
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG);
+         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
       #endif
-      spec = W * envSpec;
+      spec = W * envSpec * ballEnv.y;
 
       // Forward+ clustered direct lighting (world space: the light grid is built over the table XY plane)
       BRANCH if (pbrLightGrid2.y > 0.0)
       {
-         const vec3 wN = mul(vec4(N, 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
-         const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
          const vec3 wV = normalize(cCameraPosWorld - v_tablePos);
          vec2 bakeLightWeight = vec2_splat(0.0);
          ivec2 bakeLightC00 = ivec2(0, 0);
