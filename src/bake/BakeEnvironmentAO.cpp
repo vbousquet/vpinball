@@ -226,11 +226,15 @@ HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hi
    if (hasUV && span.ormTextureIndex >= 0 && span.ormTextureIndex < static_cast<int>(scene.textures.size()))
       transmissionMask = SampleTextureAlpha(scene.textures[span.ormTextureIndex], u, v);
 
-   const float coverage = clamp(materialCoverage * textureCoverage, 0.f, 1.f);
+   // Texture alpha is cutout geometry, so holes pass light unfiltered; material opacity is the
+   // translucency of a continuous sheet instead, whose transmitted fraction is filtered by the
+   // sheet colors exactly like the thin-sheet transmission is (a red translucent plastic does not
+   // pass white light). For fully opaque materials this reduces to the coverage-weighted blend.
    const float sheetTransmission = clamp(materialTransmission * transmissionMask, 0.f, 1.f);
-   result.r = (1.f - coverage) + coverage * clamp(tintR * sheetTransmission, 0.f, 1.f);
-   result.g = (1.f - coverage) + coverage * clamp(tintG * sheetTransmission, 0.f, 1.f);
-   result.b = (1.f - coverage) + coverage * clamp(tintB * sheetTransmission, 0.f, 1.f);
+   const float sheetPass = clamp((1.f - materialCoverage) + materialCoverage * sheetTransmission, 0.f, 1.f);
+   result.r = (1.f - textureCoverage) + textureCoverage * clamp(tintR * sheetPass, 0.f, 1.f);
+   result.g = (1.f - textureCoverage) + textureCoverage * clamp(tintG * sheetPass, 0.f, 1.f);
+   result.b = (1.f - textureCoverage) + textureCoverage * clamp(tintB * sheetPass, 0.f, 1.f);
    return result;
 }
 

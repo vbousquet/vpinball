@@ -325,10 +325,12 @@ vec3 bakeTransmissionAtHit(BakeHit hit)
    if (ormRectIndex >= 0)
       transmissionMask = bakeSampleTextureRect(ormRectIndex, uv.x, uv.y).a;
 
-   float coverage = clamp(materialCoverage * textureCoverage, 0.0, 1.0);
+   // Texture alpha is cutout geometry (holes pass unfiltered); material opacity is sheet
+   // translucency, whose transmitted fraction is filtered by the sheet tint like transmission is.
    float sheetTransmission = clamp(materialTransmission * transmissionMask, 0.0, 1.0);
-   vec3 transmittedTint = clamp(tint * sheetTransmission, vec3_splat(0.0), vec3_splat(1.0));
-   return vec3_splat(1.0 - coverage) + coverage * transmittedTint;
+   float sheetPass = clamp((1.0 - materialCoverage) + materialCoverage * sheetTransmission, 0.0, 1.0);
+   vec3 transmittedTint = clamp(tint * sheetPass, vec3_splat(0.0), vec3_splat(1.0));
+   return vec3_splat(1.0 - textureCoverage) + textureCoverage * transmittedTint;
 }
 
 // Scalar transmission used by environment AO, port of BakeEnvironmentAO::ShadowTransmittance.

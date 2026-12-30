@@ -509,6 +509,45 @@ TEST_CASE("Bake direct light visibility kernel")
       CHECK(result.visibility[2] < 5);
    }
 
+   SUBCASE("translucent sheet without transmission tints its passthrough")
+   {
+      // A red translucent plastic (opacity-blended, no thin-sheet transmission authoring) is a
+      // continuous sheet: the light it passes is filtered by its colors, not white cutout holes.
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].opacityActive = true;
+      scene.materials[materialIndex].opacity = 0.5f;
+      scene.materials[materialIndex].baseR = 1.f;
+      scene.materials[materialIndex].baseG = 0.f;
+      scene.materials[materialIndex].baseB = 0.f;
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeSpectrum transmission = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      CHECK(transmission.r == doctest::Approx(0.5f).epsilon(1e-5));
+      CHECK(transmission.g == doctest::Approx(0.f).epsilon(1e-5));
+      CHECK(transmission.b == doctest::Approx(0.f).epsilon(1e-5));
+   }
+
+   SUBCASE("texture alpha holes still pass light unfiltered through a translucent sheet")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].opacityActive = true;
+      scene.materials[materialIndex].opacity = 0.5f;
+      scene.materials[materialIndex].baseR = 1.f;
+      scene.materials[materialIndex].baseG = 0.f;
+      scene.materials[materialIndex].baseB = 0.f;
+      scene.parts.back().baseTextureIndex = AddConstantTexture(scene, 255, 255, 255, 0);
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const BakeSpectrum transmission = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      CHECK(transmission.r == doctest::Approx(1.f).epsilon(1e-5));
+      CHECK(transmission.g == doctest::Approx(1.f).epsilon(1e-5));
+      CHECK(transmission.b == doctest::Approx(1.f).epsilon(1e-5));
+   }
+
    SUBCASE("base texture color tints covered transmission")
    {
       BakeScene scene;
