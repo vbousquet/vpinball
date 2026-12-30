@@ -15,6 +15,11 @@ struct ReceiverInput
    string name;
    vector<uint32_t> spanIndices;
    vector<uint32_t> sceneTriangles;
+   // Importance tier density scale: input positions are uniformly scaled by this factor for xatlas,
+   // which scales chart texel density by the same factor (positions are interpolated back from the
+   // unscaled scene vertices, so only chart sizing is affected).
+   float densityScale = 1.f;
+   vector<Vertex3D_NoTex2> scaledVertices;
 
    vector<Vertex3D_NoTex2> compactVertices;
    vector<uint32_t> compactIndices;
@@ -61,6 +66,132 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
    {
       result.error = "no receiver geometry";
       return result;
+   }
+
+   if (options.importanceWeighting)
+   {
+      // Importance-weighted density allocation. Each receiver triangle is assigned to one of three
+      // density tiers (x0.5/x1/x2, a 1:4 ratio bounded so that resolution transitions across part
+      // boundaries stay limited) from factors estimating how much sharp shadow detail it carries:
+      // - orientation: upward facing surfaces receive shadows from every occluder above them, while
+      //   vertical ones only collect grazing projections and downward ones almost none;
+      // - light coverage: triangles outside every light range receive no direct shadow at all;
+      // - large horizontal receivers near playfield level are where the eye and the balls are. The
+      //   boost is purely geometric rather than part-based, so it applies equally to a playfield
+      //   surface, a primitive implementing one, or a lower/upper playfield level; the decay with
+      //   height is slow on purpose so parallel levels are barely degraded.
+      // Weights are normalized to a unit area-weighted mean, so the tiers reallocate the existing
+      // texel budget instead of inflating it (the pack retry loop absorbs the residual drift).
+      const uint32_t sceneTriCount = static_cast<uint32_t>(scene.indices.size() / 3);
+      vector<float> triWeights(sceneTriCount, 1.f);
+      vector<float> triAreas(sceneTriCount, 0.f);
+      double weightAreaSum = 0.0;
+      double totalArea = 0.0;
+      for (const ReceiverInput &input : inputs)
+         for (const uint32_t tri : input.sceneTriangles)
+         {
+            const Vertex3D_NoTex2 &v0 = scene.vertices[scene.indices[tri * 3 + 0]];
+            const Vertex3D_NoTex2 &v1 = scene.vertices[scene.indices[tri * 3 + 1]];
+            const Vertex3D_NoTex2 &v2 = scene.vertices[scene.indices[tri * 3 + 2]];
+            const float e1x = v1.x - v0.x, e1y = v1.y - v0.y, e1z = v1.z - v0.z;
+            const float e2x = v2.x - v0.x, e2y = v2.y - v0.y, e2z = v2.z - v0.z;
+            float nx = e1y * e2z - e1z * e2y;
+            float ny = e1z * e2x - e1x * e2z;
+            float nz = e1x * e2y - e1y * e2x;
+            const float crossLen = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (crossLen < 1e-9f)
+               continue;
+            const float area = 0.5f * crossLen;
+            // Orient the geometric normal consistently with the authored vertex normals: winding is
+            // not uniform across parts, while the visible face side is.
+            const float vertexNx = v0.nx + v1.nx + v2.nx;
+            const float vertexNy = v0.ny + v1.ny + v2.ny;
+            const float vertexNz = v0.nz + v1.nz + v2.nz;
+            if (nx * vertexNx + ny * vertexNy + nz * vertexNz < 0.f)
+               nz = -nz;
+            const float up = nz / crossLen;
+            const float cx = (v0.x + v1.x + v2.x) / 3.f;
+            const float cy = (v0.y + v1.y + v2.y) / 3.f;
+            const float cz = (v0.z + v1.z + v2.z) / 3.f;
+            const float wOrient = up >= 0.f ? 0.55f + 0.45f * up : 0.55f + 0.25f * up;
+            bool lit = scene.lights.empty();
+            for (const BakeScene::LightEntry &light : scene.lights)
+            {
+               const float dx = cx - light.posX, dy = cy - light.posY, dz = cz - light.posZ;
+               if (dx * dx + dy * dy + dz * dz < light.falloff * light.falloff)
+               {
+                  lit = true;
+                  break;
+               }
+            }
+            const float wLight = lit ? 1.f : 0.35f;
+            const float wFlat = up > 0.7f ? 1.f + 1.f / (1.f + max(cz, 0.f) * 0.01f) : 1.f;
+            const float weight = wOrient * wLight * wFlat;
+            triWeights[tri] = weight;
+            triAreas[tri] = area;
+            weightAreaSum += static_cast<double>(weight) * area;
+            totalArea += area;
+         }
+      if (totalArea > 0.0)
+      {
+         const float meanWeight = static_cast<float>(weightAreaSum / totalArea);
+         if (meanWeight > 1e-6f)
+         {
+            constexpr float kTierScale[3] = { 0.5f, 1.f, 2.f };
+            // Tier quantization shifts the mean density away from the raw weight mean; the residual
+            // drift is small for real weight distributions (most area lands in the middle tier) and
+            // is absorbed by the pack retry loop, which remains the final budget arbiter.
+            vector<int> triTiers(sceneTriCount, 1);
+            for (const ReceiverInput &input : inputs)
+               for (const uint32_t tri : input.sceneTriangles)
+               {
+                  if (triAreas[tri] <= 0.f)
+                     continue;
+                  const float w = clamp(triWeights[tri] / meanWeight, 0.5f, 2.f);
+                  triTiers[tri] = w < 0.7071f ? 0 : w < 1.4142f ? 1 : 2;
+               }
+            vector<ReceiverInput> splitInputs;
+            for (ReceiverInput &input : inputs)
+            {
+               float tierArea[3] = { 0.f, 0.f, 0.f };
+               vector<int> tiers(input.sceneTriangles.size(), 1);
+               for (size_t i = 0; i < input.sceneTriangles.size(); i++)
+               {
+                  const uint32_t tri = input.sceneTriangles[i];
+                  tiers[i] = triTiers[tri];
+                  tierArea[tiers[i]] += triAreas[tri];
+               }
+               // Tiers covering a negligible share of the part are merged into the dominant one:
+               // each split multiplies chart count and padding waste, which must pay for itself.
+               const float partArea = tierArea[0] + tierArea[1] + tierArea[2];
+               int dominant = 1;
+               for (int t = 0; t < 3; t++)
+                  if (tierArea[t] > tierArea[dominant])
+                     dominant = t;
+               if (partArea > 0.f)
+                  for (size_t i = 0; i < tiers.size(); i++)
+                     if (tiers[i] != dominant && tierArea[tiers[i]] < 0.1f * partArea)
+                        tiers[i] = dominant;
+               for (int t = 0; t < 3; t++)
+               {
+                  vector<uint32_t> tierTriangles;
+                  for (size_t i = 0; i < tiers.size(); i++)
+                     if (tiers[i] == t)
+                        tierTriangles.push_back(input.sceneTriangles[i]);
+                  if (tierTriangles.empty())
+                     continue;
+                  ReceiverInput split;
+                  split.stableKey = input.stableKey;
+                  split.name = input.name;
+                  split.spanIndices = input.spanIndices;
+                  split.sceneTriangles = std::move(tierTriangles);
+                  split.densityScale = kTierScale[t];
+                  splitInputs.push_back(std::move(split));
+               }
+            }
+            inputs = std::move(splitInputs);
+         }
+      }
    }
 
    xatlas::Atlas *atlas = xatlas::Create();
@@ -136,9 +267,25 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
          }
       }
 
+      // Density tier scaling: xatlas sizes charts from the input geometry, so uniformly scaled
+      // positions scale the chart texel density by the same factor. Only the declaration sees the
+      // scaled copy; output positions are interpolated back from the unscaled scene vertices.
+      const Vertex3D_NoTex2 *positionData = input.compactVertices.data();
+      if (input.densityScale != 1.f)
+      {
+         input.scaledVertices = input.compactVertices;
+         for (Vertex3D_NoTex2 &v : input.scaledVertices)
+         {
+            v.x *= input.densityScale;
+            v.y *= input.densityScale;
+            v.z *= input.densityScale;
+         }
+         positionData = input.scaledVertices.data();
+      }
+
       xatlas::MeshDecl decl;
       decl.vertexCount = static_cast<uint32_t>(input.compactVertices.size());
-      decl.vertexPositionData = input.compactVertices.data();
+      decl.vertexPositionData = positionData;
       decl.vertexPositionStride = sizeof(Vertex3D_NoTex2);
       decl.vertexNormalData = reinterpret_cast<const uint8_t *>(input.compactVertices.data()) + 3 * sizeof(float);
       decl.vertexNormalStride = sizeof(Vertex3D_NoTex2);

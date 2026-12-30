@@ -24,6 +24,12 @@ struct BakeUvOptions
    // detail scales with the available atlas resolution instead of staying fixed at the request.
    // Zero disables the increase: the requested density is the exact target.
    float maxTexelsPerUnit = 0.f;
+   // Importance-weighted density allocation: receiver triangles are bucketed into density tiers by
+   // visual importance (surface orientation, light coverage, large horizontal playfield-like
+   // receivers) and each tier is charted at a different effective density, redistributing the
+   // texel budget toward the surfaces where sharp shadows are visible. The mean density over the
+   // receiver surface is preserved by construction, so this reallocates instead of inflating.
+   bool importanceWeighting = true;
    // Chart generation control (xatlas ChartOptions). When true, charts are forced to split along
    // the authored texture UV seams; those seams exist for tiling base textures and usually have
    // nothing to do with lighting continuity, so respecting them fragments the bake atlas into

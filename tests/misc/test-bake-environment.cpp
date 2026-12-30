@@ -1292,3 +1292,98 @@ TEST_CASE("Bake invalidation keys classify scene changes")
       CHECK(bakeKey2 != bakeKey);
    }
 }
+
+TEST_CASE("Bake UV importance weighting reallocates texel density by orientation")
+{
+   // One horizontal playfield-like receiver and one vertical receiver of identical area: the
+   // weighted allocation must chart the horizontal one at a higher effective texel density.
+   auto appendReceiverQuad = [](BakeScene &scene, const bool horizontal, const char *name)
+   {
+      BakeScene::MaterialData material;
+      material.opacity = 1.f;
+      const int materialIndex = static_cast<int>(scene.materials.size());
+      scene.materials.push_back(material);
+
+      BakeScene::PartSpan part;
+      part.name = name;
+      part.type = eItemPrimitive;
+      part.stableKey = static_cast<uint32_t>(scene.parts.size() + 1);
+      part.materialIndex = materialIndex;
+      part.receiver = true;
+      part.occluder = true;
+      part.firstVertex = static_cast<uint32_t>(scene.vertices.size());
+      part.vertexCount = 4;
+      part.firstIndex = static_cast<uint32_t>(scene.indices.size());
+      part.indexCount = 6;
+
+      const uint32_t base = static_cast<uint32_t>(scene.vertices.size());
+      constexpr float h = 100.f;
+      if (horizontal)
+      {
+         scene.vertices.push_back({ -h, -h, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f });
+         scene.vertices.push_back({ h, -h, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f });
+         scene.vertices.push_back({ h, h, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
+         scene.vertices.push_back({ -h, h, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f });
+      }
+      else
+      {
+         scene.vertices.push_back({ 0.f, -h, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f });
+         scene.vertices.push_back({ 0.f, h, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f });
+         scene.vertices.push_back({ 0.f, h, 2.f * h, 1.f, 0.f, 0.f, 1.f, 1.f });
+         scene.vertices.push_back({ 0.f, -h, 2.f * h, 1.f, 0.f, 0.f, 0.f, 1.f });
+      }
+      scene.indices.insert(scene.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+      const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size());
+      scene.triPartIndex.insert(scene.triPartIndex.end(), { partIndex, partIndex });
+      scene.parts.push_back(part);
+   };
+
+   // Squared effective density (atlas UV area per world area) of one scene part
+   auto measureDensity2 = [](const BakeUvLayout &uv, const uint32_t partIndex)
+   {
+      double uvArea = 0.0;
+      double worldArea = 0.0;
+      for (size_t tri = 0; tri + 2 < uv.indices.size(); tri += 3)
+      {
+         if (uv.triScenePartIndex[tri / 3] != partIndex)
+            continue;
+         const BakeUvVertex &a = uv.vertices[uv.indices[tri]];
+         const BakeUvVertex &b = uv.vertices[uv.indices[tri + 1]];
+         const BakeUvVertex &c = uv.vertices[uv.indices[tri + 2]];
+         uvArea += 0.5 * fabs((b.u - a.u) * (c.v - a.v) - (c.u - a.u) * (b.v - a.v));
+         const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+         const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+         const float nx = e1y * e2z - e1z * e2y;
+         const float ny = e1z * e2x - e1x * e2z;
+         const float nz = e1x * e2y - e1y * e2x;
+         worldArea += 0.5 * sqrt(nx * nx + ny * ny + nz * nz);
+      }
+      return worldArea > 0.0 ? uvArea / worldArea : 0.0;
+   };
+
+   BakeScene scene;
+   appendReceiverQuad(scene, true, "Ground");
+   appendReceiverQuad(scene, false, "Wall");
+
+   BakeUvOptions uvOptions;
+   uvOptions.texelsPerUnit = 0.25f;
+   uvOptions.padding = 2;
+   const BakeUvLayout uv = BakeUV::Generate(scene, uvOptions);
+   REQUIRE(uv.success);
+   const double ground = measureDensity2(uv, 0);
+   const double wall = measureDensity2(uv, 1);
+   REQUIRE(ground > 0.0);
+   REQUIRE(wall > 0.0);
+   // Tier scales are x2 for the playfield-like horizontal quad and x0.5 for the vertical one,
+   // a x4 density ratio (x16 in squared area terms), exactly reproduced since the UV mapping
+   // is continuous. Normalization is area-weighted and both parts have the same area.
+   CHECK(sqrt(ground / wall) == doctest::Approx(4.0).epsilon(0.05));
+
+   uvOptions.importanceWeighting = false;
+   const BakeUvLayout uniform = BakeUV::Generate(scene, uvOptions);
+   REQUIRE(uniform.success);
+   const double uniformGround = measureDensity2(uniform, 0);
+   const double uniformWall = measureDensity2(uniform, 1);
+   REQUIRE(uniformWall > 0.0);
+   CHECK(sqrt(uniformGround / uniformWall) == doctest::Approx(1.0).epsilon(0.05));
+}
