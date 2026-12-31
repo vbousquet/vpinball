@@ -548,6 +548,29 @@ TEST_CASE("Bake direct light visibility kernel")
       CHECK(transmission.b == doctest::Approx(1.f).epsilon(1e-5));
    }
 
+   SUBCASE("scalar ambient occlusion passes through a transmissive sheet")
+   {
+      // Ambient occlusion uses the achromatic passed fraction: an opaque but transmissive sheet
+      // (clear plastic) barely shadows ambient light instead of blocking it like a solid wall.
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int materialIndex = scene.parts.back().materialIndex;
+      REQUIRE(materialIndex >= 0);
+      scene.materials[materialIndex].transmission = 0.5f;
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const float transmittance = BakeEnvironmentAO::ShadowTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      CHECK(transmittance == doctest::Approx(0.5f).epsilon(1e-4));
+   }
+
+   SUBCASE("scalar ambient occlusion is unchanged for a sheet without transmission")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const float transmittance = BakeEnvironmentAO::ShadowTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 0.f), Vertex3Ds(0.f, 0.f, 1.f), 20.f);
+      CHECK(transmittance == doctest::Approx(0.f).epsilon(1e-4));
+   }
+
    SUBCASE("transmissive receiver texel filters its backside lighting")
    {
       // Light reaching the back face of a transmissive sheet is filtered by the sheet at the

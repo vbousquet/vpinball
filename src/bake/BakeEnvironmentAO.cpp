@@ -420,10 +420,47 @@ float BakeEnvironmentAO::ShadowTransmittance(
          }
       }
 
+      // The passed fraction of a thin sheet includes its transmission: texture alpha only
+      // punches holes for the cutout part, while the covered part still passes the transmitted
+      // fraction of the material (a clear plastic barely shadows ambient light). For materials
+      // without transmission this reduces exactly to the legacy geometric coverage.
       const float coverage = CoverageAtHit(scene, hit);
-      if (coverage > 0.f && coverage < 1.f && hitTranslucent)
+      float passFraction = 1.f - coverage;
+      if (hit.tri < scene.triPartIndex.size())
+      {
+         const uint32_t partIndex = scene.triPartIndex[hit.tri];
+         if (partIndex < scene.parts.size())
+         {
+            const BakeScene::PartSpan &span = scene.parts[partIndex];
+            if (span.occluder && span.materialIndex >= 0 && span.materialIndex < static_cast<int>(scene.materials.size()))
+            {
+               const BakeScene::MaterialData &material = scene.materials[span.materialIndex];
+               const float materialTransmission = clamp(material.transmission, 0.f, 1.f);
+               if (materialTransmission > 0.f)
+               {
+                  const float materialCoverage = material.opacityActive ? clamp(material.opacity, 0.f, 1.f) : 1.f;
+                  float textureCoverage = 1.f;
+                  float u = 0.f, v = 0.f;
+                  const bool hasHitUV = HitTextureUV(scene, hit, u, v);
+                  if (hasHitUV && span.baseTextureIndex >= 0 && span.baseTextureIndex < static_cast<int>(scene.textures.size()))
+                  {
+                     const BakeScene::TextureData &texture = scene.textures[span.baseTextureIndex];
+                     textureCoverage = SampleTextureAlpha(texture, u, v);
+                     if (texture.alphaTestValue > 0.f)
+                        textureCoverage = textureCoverage < texture.alphaTestValue ? 0.f : 1.f;
+                  }
+                  float transmissionMask = 1.f;
+                  if (hasHitUV && span.ormTextureIndex >= 0 && span.ormTextureIndex < static_cast<int>(scene.textures.size()))
+                     transmissionMask = SampleTextureAlpha(scene.textures[span.ormTextureIndex], u, v);
+                  const float sheetPass = clamp((1.f - materialCoverage) + materialCoverage * materialTransmission * transmissionMask, 0.f, 1.f);
+                  passFraction = clamp((1.f - textureCoverage) + textureCoverage * sheetPass, 0.f, 1.f);
+               }
+            }
+         }
+      }
+      if (passFraction > 0.f && passFraction < 1.f && hitTranslucent)
          *hitTranslucent = true;
-      transmittance *= 1.f - coverage;
+      transmittance *= passFraction;
       if (transmittance <= transmittanceEpsilon)
          return 0.f;
       const float advance = hit.dist + stepEpsilon;

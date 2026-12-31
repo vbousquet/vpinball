@@ -285,6 +285,42 @@ float bakeCoverageAtHit(BakeHit hit)
    return clamp(coverage, 0.0, 1.0);
 }
 
+// Achromatic passed fraction of one geometry crossing for scalar ambient occlusion, port of the
+// transmission-aware pass in BakeEnvironmentAO::ShadowTransmittance: texture alpha punches holes
+// for the cutout part while the covered part still passes the transmitted fraction of the material.
+// For materials without transmission this reduces exactly to the legacy geometric coverage.
+float bakePassFractionAtHit(BakeHit hit)
+{
+   vec4 triData = bu_triangles[hit.tri];
+   uint partIndex = floatBitsToUint(triData.w);
+   vec4 part0 = bu_parts[partIndex * 2u];
+   if (part0.w < 0.5)
+      return 1.0; // non-occluder span: fully passing
+   float materialCoverage = clamp(part0.x, 0.0, 1.0);
+   vec4 part1 = bu_parts[partIndex * 2u + 1u];
+   float materialTransmission = 0.0;
+   int materialIndex = int(part1.x);
+   if (materialIndex >= 0)
+      materialTransmission = clamp(bu_materials[uint(materialIndex)].x, 0.0, 1.0);
+   vec2 uv = bakeHitUV(hit);
+   float textureCoverage = 1.0;
+   int rectIndex = int(part0.z);
+   if (rectIndex >= 0)
+   {
+      textureCoverage = bakeSampleTextureRect(rectIndex, uv.x, uv.y).a;
+      if (part0.y > 0.0)
+         textureCoverage = textureCoverage < part0.y ? 0.0 : 1.0;
+   }
+   if (materialTransmission <= 0.0)
+      return 1.0 - clamp(materialCoverage * textureCoverage, 0.0, 1.0);
+   float transmissionMask = 1.0;
+   int ormRectIndex = int(part1.y);
+   if (ormRectIndex >= 0)
+      transmissionMask = bakeSampleTextureRect(ormRectIndex, uv.x, uv.y).a;
+   float sheetPass = clamp((1.0 - materialCoverage) + materialCoverage * materialTransmission * transmissionMask, 0.0, 1.0);
+   return clamp((1.0 - textureCoverage) + textureCoverage * sheetPass, 0.0, 1.0);
+}
+
 // Spectral transmission of one geometry crossing, port of TransmissionAtHit. Texture/material
 // alpha is coverage. Covered texels transmit material tint * texture tint * thin-surface
 // transmission * ORM-alpha mask; uncovered texels transmit white.
@@ -382,8 +418,7 @@ float bakeShadowTransmittance(vec3 ro, vec3 rd, float maxDistance)
             continue;
          }
       }
-      float coverage = bakeCoverageAtHit(hit);
-      transmittance *= 1.0 - coverage;
+      transmittance *= bakePassFractionAtHit(hit);
       if (transmittance <= transmittanceEpsilon)
          return 0.0;
       float advance = hit.dist + stepEpsilon;
