@@ -1715,8 +1715,12 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
             break;
          if (probe->GetType() != RenderProbe::PLANE_REFLECTION || probe->GetReflectionMode() == RenderProbe::REFL_NONE)
             continue;
-         // Lazy update: the probes are the planar reflection providers of the chain, rendered whether or not a part references them
-         RenderTarget* const probeRT = probe->Render(0);
+         // Lazy update: the probes are the planar reflection providers of the chain. Primitives referencing a probe
+         // already trigger its rendering inside the split static/dynamic pass discipline: only trigger the rendering
+         // of the never rendered ones here (global pass), as mixing both disciplines inside a frame is not supported
+         RenderTarget* probeRT = probe->GetRenderedTexture();
+         if (probeRT == nullptr)
+            probeRT = probe->Render(0);
          if (probeRT == nullptr)
             continue; // Not yet rendered (first frames)
          probeRTs[ssrProbeCount] = probeRT;
