@@ -444,6 +444,7 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, ssrMaterial, 1),
    SHADER_UNIFORM(ShaderUniformType::Float2, AO_scale_timeblur, 1),
    SHADER_SAMPLER(tex_fb_unfiltered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Framebuffer (unfiltered)
    SHADER_SAMPLER(tex_fb_filtered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Framebuffer (filtered)

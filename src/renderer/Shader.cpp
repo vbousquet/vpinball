@@ -448,6 +448,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, ssrMaterial, 1),
    SHADER_UNIFORM(ShaderUniformType::Float2, AO_scale_timeblur, 1),
    SHADER_SAMPLER(tex_fb_unfiltered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Framebuffer (unfiltered)
    SHADER_SAMPLER(tex_fb_filtered, 0, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Framebuffer (filtered)
@@ -871,6 +872,18 @@ void Shader::SetMaterial(const Material* const mat, const bool has_alpha)
    }
 
    SetVector(ShaderUniform::Roughness_WrapL_Edge_Thickness, fRoughness, fWrapLighting, fEdge, fThickness);
+
+   // Reflection roughness of the HiZ SSR pipeline: the material's perceptual roughness, written to the depth
+   // prepass attribute attachment. PBR materials author it directly; legacy materials author a gloss power
+   // remapped to the perceptual scale (sharp legacy gloss behaving as a near mirror, wide gloss as rough)
+   float perceptualRoughness;
+   if (mat && mat->m_type == Material::MaterialType::PBR)
+      perceptualRoughness = clamp(mat->m_fRoughness, 0.045f, 1.0f);
+   else if (mat)
+      perceptualRoughness = clamp(sqrtf(2.0f / (fRoughness + 2.0f)), 0.045f, 1.0f);
+   else
+      perceptualRoughness = 0.707f; // Legacy default material: widest gloss power
+   SetVector(ShaderUniform::ssrMaterial, perceptualRoughness, 0.f, 0.f, 0.f);
 
    const float alpha = bOpacityActive ? fOpacity : 1.0f;
    const vec4 cBaseF = convertColor(cBase, alpha);

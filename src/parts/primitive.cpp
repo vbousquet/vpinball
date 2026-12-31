@@ -927,17 +927,6 @@ void Primitive::RenderRelease()
    m_renderer = nullptr;
 }
 
-// Maps the probe roughness authoring (0..12, a screen space blur kernel size in the legacy probe pipeline) to a
-// perceptual GGX roughness for the HiZ SSR cone tracing. The values are derived from the legacy blur kernel sizes
-// (effective full resolution blur, accounting for the 2x downscale of the higher roughnesses): the angular lobe
-// aperture is proportional to the squared perceptual roughness, so perceptual r = k.sqrt(blur), normalized so that
-// the maximum authoring reaches r = 0.16 (the legacy blurs stay small, a few tens of pixels at most)
-static float ProbeRoughnessToPerceptual(const int roughness)
-{
-   static constexpr float perceptual[] = { 0.0f, 0.067f, 0.077f, 0.091f, 0.098f, 0.111f, 0.122f, 0.130f, 0.139f, 0.157f, 0.172f, 0.186f, 0.22f };
-   return perceptual[clamp(roughness, 0, 12)];
-}
-
 void Primitive::Render(const unsigned int renderMask)
 {
    assert(m_renderer != nullptr);
@@ -1124,13 +1113,13 @@ void Primitive::Render(const unsigned int renderMask)
       m_renderer->m_renderDevice->m_basicShader->SetFloat(ShaderUniform::lightRadius, m_lightmap->GetLightRadius());
    }
 
-   // HiZ SSR per part reflection attributes, written to the depth prepass attribute attachment (cloned prepass
-   // commands inherit this shader state): probe reflected parts receive their reflection strength and roughness,
-   // plus the global additive SSR amount shared by all parts when the table enables it (like the legacy additive smear)
+   // HiZ SSR per part reflection strength, written to the depth prepass attribute attachment (cloned prepass
+   // commands inherit this shader state): the part authoring plus the global additive SSR amount shared by all
+   // parts when the table enables it. The reflection roughness is the material's, applied centrally with the
+   // material state (render probes only define the projection plane, not the reflection appearance)
    const float ssrBase = m_ptable->m_enableSSR ? m_ptable->m_SSRScale : 0.f;
    const float ssrStrength = (reflection_probe ? m_d.m_reflectionStrength : 0.f) + ssrBase;
-   const float ssrRoughness = reflection_probe ? ProbeRoughnessToPerceptual(reflection_probe->GetRoughness()) : 0.05f;
-   m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::ssrAttributes, ssrRoughness, ssrStrength, 0.f, 0.f);
+   m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::ssrAttributes, 0.f, ssrStrength, 0.f, 0.f);
 
    if (m_d.m_addBlend)
    {

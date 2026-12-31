@@ -1011,8 +1011,10 @@ void Renderer::SetupShaders()
    UpdateBallShaderMatrix();
    m_renderDevice->m_ballShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
    // The ball receives screen space reflections with the same global additive authoring as the other parts
-   // (the HiZ pipeline fully replaces the legacy smear, which applied everywhere, chrome ball included)
+   // (the HiZ pipeline fully replaces the legacy smear, which applied everywhere, chrome ball included), its
+   // roughness being the near mirror of the chrome authoring (the ball does not apply a Material)
    m_renderDevice->m_ballShader->SetVector(ShaderUniform::ssrAttributes, 0.05f, m_table->m_enableSSR ? m_table->m_SSRScale : 0.f, 0.f, 0.f);
+   m_renderDevice->m_ballShader->SetVector(ShaderUniform::ssrMaterial, 0.062f, 0.f, 0.f, 0.f);
 
    constexpr float Roughness = 0.8f;
    m_renderDevice->m_ballShader->SetVector(ShaderUniform::Roughness_WrapL_Edge_Thickness, exp2f(10.0f * Roughness + 1.0f), 0.f, 1.f, 0.05f);

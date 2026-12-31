@@ -27,8 +27,11 @@ SAMPLER2D      (tex_base_normalmap, 4); // normal map
 #endif
 #ifdef OUT_NORMAL
 // Per part screen space reflection attributes written to the second color attachment of the prepass:
-// x = perceptual roughness, y = reflection strength (consumed by the HiZ SSR pipeline)
+// x = perceptual roughness, y = reflection strength (consumed by the HiZ SSR pipeline). The roughness
+// is the shaded material's, carried by a dedicated uniform since it is applied centrally with the
+// material state while the strength is authored per part
 uniform vec4 ssrAttributes;
+uniform vec4 ssrMaterial;
 #endif
 #ifdef AT
 SAMPLER2D      (tex_base_color, 0); // base color
@@ -114,7 +117,7 @@ void main() {
       #else
          gl_FragData[0] = vec4(N.xy, 0.0, 1.0);
       #endif
-      gl_FragData[1] = vec4(max(ssrAttributes.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
+      gl_FragData[1] = vec4(max(ssrMaterial.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
    #else
       gl_FragData[0] = vec4_splat(0.0);
    #endif
