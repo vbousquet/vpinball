@@ -374,7 +374,7 @@ public:
    InfoMode m_infoMode = IF_NONE;
    unsigned int m_infoProbeIndex = 0;
    int m_infoBakeLightIndex = 0;
-   bool m_ssrProbeFallback = true; // Evaluation toggle: uncheck in the renderer inspection to fade uncovered reflection rays to black instead of the probe
+   bool m_ssrEnvFallback = true; // Evaluation toggle: uncheck in the renderer inspection to fade uncovered reflection rays to black instead of the environment lighting
 #pragma endregion
 
 
