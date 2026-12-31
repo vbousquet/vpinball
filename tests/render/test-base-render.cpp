@@ -101,6 +101,49 @@ static void TestRender(const string& tableFile, const string& imageName, VPXBack
 #endif
 }
 
+TEST_CASE("SSR lightweight smoke capture [render]")
+{
+   // Smoke validation of the HiZ SSR pipeline: default table with the legacy additive SSR authoring force enabled,
+   // exercising the pixel-projected entries, HiZ marching and environment fallback without any probe
+   ResetVPX();
+   struct CaptureState
+   {
+      std::filesystem::path tmpScreenshotPath;
+      bool done = false;
+      bool captureRequested = false;
+   } state;
+   state.tmpScreenshotPath = GetAssetPath() / "ssr-smoke-light-Test.webp"s;
+   msgpi_msg_callback onPrepareFrame = [](const unsigned int msgId, void* context, void* msgData)
+   {
+      CaptureState* state = reinterpret_cast<CaptureState*>(context);
+      if (state->captureRequested || g_pplayer->m_overall_frames < 25)
+         return;
+      if (g_pplayer->m_renderer->IsTemporalAccumulationInProgress() && g_pplayer->m_overall_frames < 512)
+         return;
+      state->captureRequested = true;
+      g_pplayer->m_renderer->m_renderDevice->CaptureScreenshot({ g_pplayer->m_playfieldWnd }, {}, { state->tmpScreenshotPath },
+         [state](bool success) { g_pplayer->SetCloseState(Player::CS_STOP_PLAY); state->done = true; });
+   };
+   CComObject<PinTable>* table;
+   CComObject<PinTable>::CreateInstance(&table);
+   table->AddRef();
+   TestFileFeedback feedback;
+   const HRESULT hr = table->LoadGameFromFilename(GetAssetPath() / "test000-default-table.vpx"s, feedback);
+   CHECK(SUCCEEDED(hr));
+   table->m_enableSSR = true;
+   table->m_SSRScale = 0.5f;
+   g_settingsService.GetAppSettings().SetPlayer_GfxBackend("Vulkan"s, false);
+   LoadProgress loadProgress;
+   auto player = std::make_unique<Player>(table, Player::PlayMode::Play, loadProgress);
+   const unsigned int onPrepareFrameMsgId = player->m_pluginManager.GetMsgAPI().GetMsgID(VPXPI_NAMESPACE, VPXPI_EVT_ON_PREPARE_FRAME);
+   player->m_pluginManager.GetMsgAPI().SubscribeMsg(player->m_pluginAPI.GetVPXEndPointId(), onPrepareFrameMsgId, onPrepareFrame, &state);
+   player->GameLoop();
+   CHECK(state.done);
+   player->m_pluginManager.GetMsgAPI().UnsubscribeMsg(onPrepareFrameMsgId, onPrepareFrame, &state);
+   player->m_pluginManager.GetMsgAPI().ReleaseMsgID(onPrepareFrameMsgId);
+   ResetVPX();
+}
+
 TEST_CASE("Base render [render]")
 {
    ResetVPX();
