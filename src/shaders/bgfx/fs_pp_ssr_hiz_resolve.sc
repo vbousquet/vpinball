@@ -4,9 +4,16 @@
 // are gathered here exactly, at full resolution and free of any filtering (the exact content is noise
 // free by construction, so the half resolution representation, the denoise spreading and the temporal
 // accumulation of the march chain would only degrade it), the other pixels upsampling the temporally
-// accumulated half resolution march with a joint bilateral filter. Weighted by the surface reflection
-// strength (depth prepass attribute attachment) and a fresnel-like view dependent weight, additively
-// composited over the lit scene; the base shading's baked/environment specular remains underneath.
+// accumulated half resolution march with a joint bilateral filter.
+//
+// The chained radiance is composited per pixel according to the shading family:
+// - PBR shaded parts (prepass attribute z): the resolve owns their indirect specular lobe, applying the
+//   split sum weighting written by the shading pass to the specular sideband (colored DFG x F0 weight,
+//   occlusion included) to the chained radiance. This is the standard PBR indirect specular evaluation,
+//   the chain being the radiance source of the same lobe the environment map otherwise feeds (and its
+//   final fallback inside the chain), so the composition is a source replacement, not an addition.
+// - Legacy parts: the additive strength x fresnel weighting of the original pipeline, over the base
+//   shading's baked/environment specular which remains underneath.
 
 #ifdef STEREO
 $input v_texcoord0, v_eye
@@ -30,6 +37,7 @@ SAMPLER2DSTEREO(tex_ssr_probe,     10); // Reflection probe mip chains (primary 
 SAMPLER2DSTEREO(tex_ssr_probe1,    2);
 SAMPLER2DSTEREO(tex_ssr_probe2,    3);
 SAMPLER2DSTEREO(tex_ssr_probe3,    5);
+SAMPLER2DSTEREO(tex_ssr_sideband, 8); // Specular sideband of the main shading pass: rgb = split sum indirect specular weight (DFG x F0 with occlusion), a = per pixel roughness (PBR parts only)
 
 uniform vec4 u_ssrHizParams; // w = HiZ mip count - 1
 uniform vec4 u_ssrHizScreen; // xy = full resolution size, zw = half resolution size
@@ -78,13 +86,19 @@ void main()
    }
 
    const vec4 attrib = texStereoNoLod(tex_ssr_attrib, u);
-   const float roughness = attrib.x;
    const float strength = attrib.y;
-   if (strength < 0.005)
+   // PBR shaded parts (prepass attribute z): the indirect specular lobe is fully owned by this resolve,
+   // weighted by the split sum weighting written by the shading pass to the specular sideband (colored for
+   // metals, occlusion included), the environment specular having been deferred there instead of shaded in
+   // the base pass. Legacy parts keep the additive strength x fresnel weighting of the original pipeline
+   const bool isPbr = attrib.z > 0.5;
+   if (!isPbr && (strength < 0.005))
    {
       gl_FragColor = vec4(color0, 1.0);
       return;
    }
+   const vec4 sideband = isPbr ? texStereoNoLod(tex_ssr_sideband, u) : vec4_splat(0.0);
+   const float roughness = isPbr ? max(sideband.a, 0.045) : attrib.x;
 
    // The stored normals are sign ambiguous (flipped to positive z, see the trace pass): orient toward
    // the viewer, which the fresnel weight requires (an away pointing normal saturated to a null
@@ -96,6 +110,12 @@ void main()
       N = -N;
    const float cosTheta = saturate(dot(N, Vv));
    const float fresnelW = 0.4 + 0.6 * pow(1.0 - cosTheta, 3.0);
+   const vec3 reflW = isPbr ? sideband.rgb : vec3_splat(strength * fresnelW);
+   if (isPbr && (reflW.r + reflW.g + reflW.b < 0.005))
+   {
+      gl_FragColor = vec4(color0, 1.0);
+      return;
+   }
 
    // Exact planar reflections, gathered here at full resolution: the payload table entry at this pixel
    // holds the mirrored source pixel winning the depth competition, dilation filled into small holes
@@ -140,7 +160,7 @@ void main()
          probeRad = texStereoLod(tex_ssr_probe2, u, probeLod).rgb;
       else
          probeRad = texStereoLod(tex_ssr_probe3, u, probeLod).rgb;
-      gl_FragColor = vec4(color0 + strength * fresnelW * probeRad, 1.0);
+      gl_FragColor = vec4(color0 + reflW * probeRad, 1.0);
       return;
    }
    if (pprPlane >= 0)
@@ -164,7 +184,7 @@ void main()
          const float footprint = max(aperture * projScale, 1.0);
          const float colorLod = clamp(log2(footprint), 0.0, u_ssrHizParams.w);
          const vec3 exactRad = texStereoLod(tex_ssr_color, srcUv, colorLod).rgb;
-         gl_FragColor = vec4(color0 + strength * fresnelW * exactRad, 1.0);
+         gl_FragColor = vec4(color0 + reflW * exactRad, 1.0);
          return;
       }
    }
@@ -203,5 +223,5 @@ void main()
    // makes it meaningful everywhere, so there is no hit rate to normalize nor miss to fade. In particular
    // un-premultiplying low confidence samples was tried and only amplified the artifact prone pixels
    // (screen edges, thin geometry) back to full strength.
-   gl_FragColor = vec4(color0 + strength * fresnelW * accum.rgb, 1.0);
+   gl_FragColor = vec4(color0 + reflW * accum.rgb, 1.0);
 }

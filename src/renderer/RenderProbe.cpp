@@ -171,14 +171,24 @@ RenderTarget* RenderProbe::Render(const unsigned int renderMask)
    if (m_rendering || isReflectionPass)
       return nullptr;
 
+   // Probe content is fully shaded inside the probe's own render: the indirect specular deferral of the
+   // main view's HiZ reflection chain (which suppresses the in-shader environment specular) does not apply
+   // to it, so restore the in-shader specular for the scope of the probe render
+   const vec4 envScale = m_renderer->m_renderDevice->m_basicShader->GetVector(ShaderUniform::fenvEmissionScale_TexWidth);
+   if (envScale.z != 0.f)
+      m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, envScale.x, envScale.y, 0.f, envScale.w);
+   RenderTarget* result;
    switch (m_type)
    {
-   case PLANE_REFLECTION: return RenderReflectionProbe(renderMask);
+   case PLANE_REFLECTION: result = RenderReflectionProbe(renderMask); break;
 
-   case SCREEN_SPACE_TRANSPARENCY: RenderScreenSpaceTransparency(); return State().dynamicRT;
+   case SCREEN_SPACE_TRANSPARENCY: RenderScreenSpaceTransparency(); result = State().dynamicRT; break;
 
-   default: assert(false); return nullptr;
+   default: assert(false); result = nullptr; break;
    }
+   if (envScale.z != 0.f)
+      m_renderer->m_renderDevice->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envScale);
+   return result;
 }
 
 RenderTarget* RenderProbe::GetRenderedTexture()

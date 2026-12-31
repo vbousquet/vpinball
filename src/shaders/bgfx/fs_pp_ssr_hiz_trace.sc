@@ -32,6 +32,7 @@ SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color py
 SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (primary content of the playfield plane reflections)
 SAMPLER2D(tex_env,                  1); // Environment map mip chain (final fallback of the reflection rays)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
+SAMPLER2DSTEREO(tex_ssr_sideband, 8); // Specular sideband of the main shading pass (per pixel roughness of the PBR parts)
 
 uniform vec4 u_ssrProbeParams; // x = active probe count, z = environment fallback toggle
 uniform vec4 u_ssrProbePlanes[4]; // world space reflection plane of the probes (xyz = normal, w = plane offset: dot(n, x) + w = 0)
@@ -109,14 +110,19 @@ void main()
    }
 
    const vec4 attrib = texStereoNoLod(tex_ssr_attrib, u);
-   const float roughness = attrib.x;
    const float strength = attrib.y;
-   if (strength < 0.005)
+   // PBR shaded parts (prepass attribute z): the reflection chain owns their indirect specular lobe (the
+   // in-shader environment specular being deferred to the resolve), so they are always traced, whatever
+   // the legacy additive strength authoring. Their roughness is the per pixel one of the specular
+   // sideband, the prepass attribute only carrying the material uniform
+   const bool isPbr = attrib.z > 0.5;
+   if (!isPbr && (strength < 0.005))
    {
       // Debug: white = the pixel is not reflection processed at all (no authored reflection strength)
       gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.7, 0.7, 0.7, 1.0) : vec4(0.0, 0.0, 0.0, 0.0);
       return;
    }
+   const float roughness = isPbr ? max(texStereoNoLod(tex_ssr_sideband, u).a, 0.045) : attrib.x;
 
    // Deterministic mirror direction: the lobe integration is performed by the roughness prefiltered
    // color pyramid (sampled at the lobe footprint below), not by jittered stochastic sampling. The

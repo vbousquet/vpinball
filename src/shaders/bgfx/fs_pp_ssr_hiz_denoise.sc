@@ -23,6 +23,7 @@ SAMPLER2DSTEREO(tex_depth,         4);  // Depth prepass depth attachment
 SAMPLER2DSTEREO(tex_normals,       6);  // Depth prepass color attachment: xy = shaded normal
 SAMPLER2DSTEREO(tex_ssr_attrib,   11);  // Depth prepass attribute attachment: x = roughness, y = strength
 SAMPLER2DSTEREO(tex_ssr_hiz,     12); // HiZ pyramid (only referenced by the unused marcher in the shared header)
+SAMPLER2DSTEREO(tex_ssr_sideband, 8); // Specular sideband of the main shading pass (per pixel roughness of the PBR parts)
 
 #include "ssr_hiz_common.sh"
 
@@ -38,7 +39,9 @@ void main()
 
    const float depth0 = texStereoNoLod(tex_depth, u).x;
    vec3 N0 = ssrDecodeNormal(texStereoNoLod(tex_normals, u).xy);
-   const float roughness = texStereoNoLod(tex_ssr_attrib, u).x;
+   // PBR shaded parts (prepass attribute z): per pixel roughness of the specular sideband, the prepass attribute only carrying the material uniform
+   const vec4 attrib = texStereoNoLod(tex_ssr_attrib, u);
+   const float roughness = attrib.z > 0.5 ? max(texStereoNoLod(tex_ssr_sideband, u).a, 0.045) : attrib.x;
    // Orient the sign ambiguous normal toward the viewer before deriving the surface curvature (see the
    // trace pass): the encoding flip negates the whole normal, which would read as a spurious curvature
    // spike along the z sign boundary

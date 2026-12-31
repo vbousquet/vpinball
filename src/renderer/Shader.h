@@ -469,6 +469,8 @@ enum class ShaderUniform : unsigned int
    SHADER_SAMPLER(tex_ssr_probe1, 2, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR),
    SHADER_SAMPLER(tex_ssr_probe2, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR),
    SHADER_SAMPLER(tex_ssr_probe3, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR),
+   SHADER_SAMPLER(tex_ssr_sideband, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP,
+      SamplerFilter::SF_NONE), // Specular sideband of the main PBR shading pass (split sum indirect specular weighting), read in the SSR resolve pass
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA

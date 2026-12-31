@@ -52,8 +52,18 @@ void RenderView::SetupTargets(const int width, const int height, const SurfaceTy
    assert(m_pOffscreenBackBufferTexture1 == nullptr);
    RenderDevice* const rd = m_renderer->m_renderDevice;
 #ifdef ENABLE_BGFX
-   // BGFX handles MSAA internally and provides the resolved texture directly, so just create one render target for the back buffer
-   m_pOffscreenBackBufferTexture1 = new RenderTarget(rd, rtType, "BackBuffer1"s, width, height, format, true, nMSAASamples, "Fatal Error: unable to create offscreen back buffer");
+   // BGFX handles MSAA internally and provides the resolved texture directly, so just create one render target for the back buffer.
+   // When the HiZ reflection chain may activate, the back buffer carries a second color attachment where the PBR shading
+   // writes the per pixel indirect specular weighting, resolved by the chain (split sum evaluation of the chained radiance)
+   bool withSpecSideband = m_renderer->m_table->m_enableSSR && m_renderer->m_table->m_SSRScale > 0.f;
+   if (!withSpecSideband)
+      for (const RenderProbe* probe : m_renderer->m_table->m_vrenderprobe)
+         if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
+         {
+            withSpecSideband = true;
+            break;
+         }
+   m_pOffscreenBackBufferTexture1 = new RenderTarget(rd, rtType, "BackBuffer1"s, width, height, format, true, nMSAASamples, "Fatal Error: unable to create offscreen back buffer", nullptr, false, withSpecSideband);
 #else
    // MSAA render target which is resolved to the non MSAA render target
    if (nMSAASamples > 1)
@@ -1802,6 +1812,7 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_sideband, renderedRT->GetColorSampler2());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_hiz, m_ssrHiZSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
@@ -1832,10 +1843,12 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->SetRenderTarget("SSR Denoise"s, m_ssrDenoiseRT, true, true);
    rd->AddRenderTargetDependency(m_ssrTraceRT); // Chains the pyramid generations through the trace pass dependencies
    rd->AddRenderTargetDependency(prepassRT);
+   rd->AddRenderTargetDependency(renderedRT); // Specular sideband sampling
    rd->m_FBShader->SetTexture(ShaderUniform::tex_fb_unfiltered, m_ssrTraceRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_depth, prepassRT->GetDepthSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_normals, prepassRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_attrib, prepassRT->GetColorSampler2());
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_sideband, renderedRT->GetColorSampler2());
    rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes); // view position reconstruction for the viewer oriented curvature of the surface
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_denoise);
@@ -1879,6 +1892,8 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe2, probeRTs[2] != nullptr ? m_ssrProbeSampler[2] : m_ssrColorSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe3, probeRTs[3] != nullptr ? m_ssrProbeSampler[3] : m_ssrColorSampler);
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbePlanes, ssrProbePlanes, 4);
+   // Specular sideband of the PBR shading pass (split sum indirect specular weighting, resolved by this pass)
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_sideband, renderedRT->GetColorSampler2());
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
@@ -2875,6 +2890,14 @@ void RenderView::Render()
    // scene is recorded (editor views the UI visibility, render previews the play startup state)
    if (m_renderOverlay3D)
       g_pplayer->m_liveUI->PrepareScene();
+
+   // Indirect specular ownership: when the HiZ reflection chain is active for this view, PBR shading defers
+   // the indirect specular lobe to the chain resolve (written in the specular sideband attachment), otherwise
+   // shading keeps applying its environment specular directly
+   {
+      const vec4 envEmissionScale_TexWidth(r->m_table->m_envEmissionScale * r->m_sceneLighting.GetGlobalEmissionScale(), static_cast<float>(r->m_envSampler->GetHeight()), IsUsingHiZSSR() ? 1.f : 0.f, 0.f);
+      rd->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
+   }
 
    RenderStatics();
 

@@ -470,6 +470,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_SAMPLER(tex_ssr_probe1, 2, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR),
    SHADER_SAMPLER(tex_ssr_probe2, 3, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR),
    SHADER_SAMPLER(tex_ssr_probe3, 5, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR),
+   SHADER_SAMPLER(tex_ssr_sideband, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // Specular sideband of the main PBR shading pass (split sum indirect specular weighting), read in the SSR resolve pass
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
    SHADER_SAMPLER(blendTex, 8, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA
@@ -887,7 +888,9 @@ void Shader::SetMaterial(const Material* const mat, const bool has_alpha)
       perceptualRoughness = clamp(sqrtf(2.0f / (fRoughness + 2.0f)), 0.045f, 1.0f);
    else
       perceptualRoughness = 0.707f; // Legacy default material: widest gloss power
-   SetVector(ShaderUniform::ssrMaterial, perceptualRoughness, 0.f, 0.f, 0.f);
+   // z flags whether the part is shaded with a PBR technique: the indirect specular of these parts is fully
+   // owned by the HiZ chain resolve (split sum weighting written to the specular sideband during the main shading pass)
+   SetVector(ShaderUniform::ssrMaterial, perceptualRoughness, 0.f, mat && mat->m_type == Material::MaterialType::PBR ? 1.f : 0.f, 0.f);
 
    const float alpha = bOpacityActive ? fOpacity : 1.0f;
    const vec4 cBaseF = convertColor(cBase, alpha);

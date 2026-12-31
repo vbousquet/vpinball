@@ -117,7 +117,7 @@ void main() {
       #else
          gl_FragData[0] = vec4(N.xy, 0.0, 1.0);
       #endif
-      gl_FragData[1] = vec4(max(ssrMaterial.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
+      gl_FragData[1] = vec4(max(ssrMaterial.x, 0.0), max(ssrAttributes.y, 0.0), ssrMaterial.z, 0.0);
    #else
       gl_FragData[0] = vec4_splat(0.0);
    #endif

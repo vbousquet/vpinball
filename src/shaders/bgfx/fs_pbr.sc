@@ -396,6 +396,7 @@ void main() {
    vec3 color = vec3_splat(0.0);
    vec3 spec = vec3_splat(0.0);
    vec3 directSpec = vec3_splat(0.0);
+   vec3 indirectSpecW = vec3_splat(0.0);
 
    if (fDisableLighting_top_below.x != 0.0)
    { // Lighting disabled: fully emissive backward compatible behavior (unlit, twice the albedo)
@@ -416,7 +417,17 @@ void main() {
       #else
          color += pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
       #endif
-      spec = W * envSpec * ballEnv.y;
+      // Opaque parts: when the HiZ reflection chain is active, the indirect specular is deferred to its resolve,
+      // which evaluates the same split sum weighting against the chained radiance (local reflections, with the
+      // environment as the final fallback). Transparent parts are not in the chain (no depth prepass coverage)
+      // and keep their in-shader environment specular.
+      indirectSpecW = W * ballEnv.y;
+      #ifdef TRANSPARENT
+         spec = W * envSpec * ballEnv.y;
+      #else
+         if (fenvEmissionScale_TexWidth.z == 0.0)
+            spec = W * envSpec * ballEnv.y;
+      #endif
 
       // Forward+ clustered direct lighting (world space: the light grid is built over the table XY plane)
       BRANCH if (pbrLightGrid2.y > 0.0)
@@ -477,5 +488,15 @@ void main() {
       gl_FragData[0] = vec4(color.rgb * alpha + spec, alpha);
    #else
       gl_FragData[0] = vec4(color.rgb + spec, alpha);
+   #endif
+
+   // Indirect specular sideband, consumed by the HiZ reflection chain resolve to evaluate the split sum
+   // indirect specular of the pixel (the chain is the single owner of the indirect specular lobe: local
+   // planar/screen reflections where available, environment lighting as the fallback). Transparent parts
+   // are not covered by the chain (they are excluded from the depth prepass) and write a null weight.
+   #ifdef TRANSPARENT
+      gl_FragData[1] = vec4_splat(0.0);
+   #else
+      gl_FragData[1] = vec4(indirectSpecW, roughness);
    #endif
 }
