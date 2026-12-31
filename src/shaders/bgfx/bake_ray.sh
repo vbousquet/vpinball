@@ -288,14 +288,12 @@ float bakeCoverageAtHit(BakeHit hit)
 // Spectral transmission of one geometry crossing, port of TransmissionAtHit. Texture/material
 // alpha is coverage. Covered texels transmit material tint * texture tint * thin-surface
 // transmission * ORM-alpha mask; uncovered texels transmit white.
-vec3 bakeTransmissionAtHit(BakeHit hit)
+// Sheet transmission at one surface point, factored out of the ray-hit version so the same
+// evaluation serves receiver texels (direct-light backside filtering of backlit sheets).
+vec3 bakeSheetTransmissionAtUV(uint partIndex, vec2 uv)
 {
-   vec4 triData = bu_triangles[hit.tri];
-   uint partIndex = floatBitsToUint(triData.w);
    vec4 part0 = bu_parts[partIndex * 2u];
    vec4 part1 = bu_parts[partIndex * 2u + 1u];
-   if (part0.w < 0.5)
-      return vec3_splat(1.0);
 
    float materialCoverage = clamp(part0.x, 0.0, 1.0);
    float materialTransmission = 0.0;
@@ -309,7 +307,6 @@ vec3 bakeTransmissionAtHit(BakeHit hit)
    }
 
    float textureCoverage = 1.0;
-   vec2 uv = bakeHitUV(hit);
    int baseRectIndex = int(part0.z);
    if (baseRectIndex >= 0)
    {
@@ -331,6 +328,32 @@ vec3 bakeTransmissionAtHit(BakeHit hit)
    float sheetPass = clamp((1.0 - materialCoverage) + materialCoverage * sheetTransmission, 0.0, 1.0);
    vec3 transmittedTint = clamp(tint * sheetPass, vec3_splat(0.0), vec3_splat(1.0));
    return vec3_splat(1.0 - textureCoverage) + textureCoverage * transmittedTint;
+}
+
+vec3 bakeTransmissionAtHit(BakeHit hit)
+{
+   vec4 triData = bu_triangles[hit.tri];
+   uint partIndex = floatBitsToUint(triData.w);
+   vec4 part0 = bu_parts[partIndex * 2u];
+   if (part0.w < 0.5)
+      return vec3_splat(1.0);
+   return bakeSheetTransmissionAtUV(partIndex, bakeHitUV(hit));
+}
+
+// Sheet transmission of a receiver at one of its texels, with the legacy passthrough for sheets
+// that do not physically transmit: opaque receivers keep their two-sided lighting unfiltered.
+vec3 bakeReceiverSheetTransmission(uint partIndex, vec2 uv)
+{
+   vec4 part0 = bu_parts[partIndex * 2u];
+   vec4 part1 = bu_parts[partIndex * 2u + 1u];
+   float coverage = clamp(part0.x, 0.0, 1.0);
+   float mtrans = 0.0;
+   int materialIndex = int(part1.x);
+   if (materialIndex >= 0)
+      mtrans = clamp(bu_materials[uint(materialIndex)].x, 0.0, 1.0);
+   if (mtrans <= 0.0 && coverage >= 1.0)
+      return vec3_splat(1.0);
+   return bakeSheetTransmissionAtUV(partIndex, uv);
 }
 
 // Scalar transmission used by environment AO, port of BakeEnvironmentAO::ShadowTransmittance.
@@ -395,7 +418,9 @@ vec3 bakeShadowSpectralTransmittance(vec3 ro, vec3 rd, float maxDistance, uint s
       if (!receiverSkipped && skipPartIndex != 0xffffffffu && hitPartIndex == skipPartIndex)
       {
          // Direct-light rays toward the back side of a receiver cross that receiver once without
-         // self-shadowing; other parts (and later re-entry into the receiver) still occlude.
+         // blocking it: legacy lighting lights both sides of a surface. The receiver sheet still
+         // filters its own backside lighting, but at the texel level (the light-biased ray never
+         // re-intersects a flat sheet). Other parts (and re-entry) occlude normally.
          float advance = hit.dist + stepEpsilon;
          ro += rd * advance;
          remaining -= advance;

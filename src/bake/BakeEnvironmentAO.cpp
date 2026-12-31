@@ -179,20 +179,16 @@ bool HitTextureUV(const BakeScene &scene, const BakeBvh::Hit &hit, float &u, flo
 struct HitTransmission
 {
    float r = 1.f, g = 1.f, b = 1.f;
+   // The sheet physically transmits light (thin-sheet transmission or translucency), as opposed
+   // to an opaque barrier. Used by the receiver self-crossing rule of direct-light visibility.
+   bool transmissive = false;
 };
 
-HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
+// Transmission of a sheet at one of its surface points, factored out of the ray-hit version so
+// the same evaluation also serves receiver texels (direct-light backside filtering).
+HitTransmission SheetTransmissionAtUV(const BakeScene &scene, const BakeScene::PartSpan &span, const float u, const float v)
 {
    HitTransmission result;
-   if (hit.tri >= scene.triPartIndex.size())
-      return result;
-   const uint32_t partIndex = scene.triPartIndex[hit.tri];
-   if (partIndex >= scene.parts.size())
-      return result;
-   const BakeScene::PartSpan &span = scene.parts[partIndex];
-   if (!span.occluder)
-      return result;
-
    float materialCoverage = 1.f;
    float materialTransmission = 0.f;
    float tintR = 1.f, tintG = 1.f, tintB = 1.f;
@@ -207,8 +203,7 @@ HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hi
    }
 
    float textureCoverage = 1.f;
-   float u = 0.f, v = 0.f;
-   const bool hasUV = HitTextureUV(scene, hit, u, v);
+   constexpr bool hasUV = true;
    if (hasUV && span.baseTextureIndex >= 0 && span.baseTextureIndex < static_cast<int>(scene.textures.size()))
    {
       const BakeScene::TextureData &texture = scene.textures[span.baseTextureIndex];
@@ -232,10 +227,28 @@ HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hi
    // pass white light). For fully opaque materials this reduces to the coverage-weighted blend.
    const float sheetTransmission = clamp(materialTransmission * transmissionMask, 0.f, 1.f);
    const float sheetPass = clamp((1.f - materialCoverage) + materialCoverage * sheetTransmission, 0.f, 1.f);
+   result.transmissive = materialTransmission > 0.f || materialCoverage < 1.f;
    result.r = (1.f - textureCoverage) + textureCoverage * clamp(tintR * sheetPass, 0.f, 1.f);
    result.g = (1.f - textureCoverage) + textureCoverage * clamp(tintG * sheetPass, 0.f, 1.f);
    result.b = (1.f - textureCoverage) + textureCoverage * clamp(tintB * sheetPass, 0.f, 1.f);
    return result;
+}
+
+HitTransmission TransmissionAtHit(const BakeScene &scene, const BakeBvh::Hit &hit)
+{
+   HitTransmission none;
+   if (hit.tri >= scene.triPartIndex.size())
+      return none;
+   const uint32_t partIndex = scene.triPartIndex[hit.tri];
+   if (partIndex >= scene.parts.size())
+      return none;
+   const BakeScene::PartSpan &span = scene.parts[partIndex];
+   if (!span.occluder)
+      return none;
+   float u = 0.f, v = 0.f;
+   if (!HitTextureUV(scene, hit, u, v))
+      return none;
+   return SheetTransmissionAtUV(scene, span, u, v);
 }
 
 void ShadingNormalAtHit(const BakeScene &scene, const BakeBvh::Hit &hit, float &nx, float &ny, float &nz)
@@ -347,6 +360,20 @@ BakeAOSample SampleAOInternal(const BakeScene &scene, const BakeBvh &bvh, const 
 
 } // namespace
 
+BakeSpectrum BakeEnvironmentAO::SheetTransmissionAtTexel(const BakeScene &scene, const uint32_t partIndex, const float u, const float v)
+{
+   if (partIndex >= scene.parts.size())
+      return {};
+   const HitTransmission transmission = SheetTransmissionAtUV(scene, scene.parts[partIndex], u, v);
+   if (!transmission.transmissive)
+      return {}; // opaque sheets keep the legacy two-sided lighting unfiltered
+   BakeSpectrum result;
+   result.r = transmission.r;
+   result.g = transmission.g;
+   result.b = transmission.b;
+   return result;
+}
+
 float BakeEnvironmentAO::ShadowTransmittance(
    const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, bool *hitTranslucent, const uint32_t skipPartIndex)
 {
@@ -428,8 +455,12 @@ BakeSpectrum BakeEnvironmentAO::ShadowSpectralTransmittance(
          break;
       if (!receiverSkipped && skipPartIndex != 0xffffffffu && hit.tri < scene.triPartIndex.size() && scene.triPartIndex[hit.tri] == skipPartIndex)
       {
-         // Direct-light rays toward the back side of a receiver must cross that receiver once without
-         // self-shadowing; other parts (and later re-entry into the receiver) still occlude.
+         // Direct-light rays toward the back side of a receiver cross that receiver once without
+         // blocking it: legacy lighting lights both sides of a surface. The receiver sheet still
+         // filters its own backside lighting, but at the texel level rather than here — for a flat
+         // sheet the light-biased ray never re-intersects it, so the filtering is a property of
+         // the texel itself (see BakeDirectLighting). Other parts (and later re-entry into the
+         // receiver) occlude normally.
          const float advance = hit.dist + stepEpsilon;
          ro.x += direction.x * advance;
          ro.y += direction.y * advance;

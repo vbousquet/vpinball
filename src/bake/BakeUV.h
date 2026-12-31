@@ -45,6 +45,7 @@ struct BakeUvVertex
    float x = 0.f, y = 0.f, z = 0.f;
    float nx = 0.f, ny = 0.f, nz = 1.f;
    float u = 0.f, v = 0.f; // bake UV in pixel units
+   float tu = 0.f, tv = 0.f; // source mesh texture UV (transmission tint sampling)
    uint32_t sourceVertex = 0;
    int32_t chartIndex = -1;
 };

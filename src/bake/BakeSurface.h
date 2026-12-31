@@ -8,6 +8,7 @@ struct BakeReceiverTexel
 {
    float x = 0.f, y = 0.f, z = 0.f;
    float nx = 0.f, ny = 0.f, nz = 1.f;
+   float tu = 0.f, tv = 0.f; // mesh texture UV at the texel (receiver sheet transmission)
    uint32_t partIndex = 0;
    int32_t chartIndex = -1;
 };

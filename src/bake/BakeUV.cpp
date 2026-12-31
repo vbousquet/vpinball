@@ -422,6 +422,8 @@ BakeUvLayout BakeUV::Generate(const BakeScene &scene, const BakeUvOptions &optio
             out.nz = source.nz;
             out.u = vertex.uv[0];
             out.v = vertex.uv[1];
+            out.tu = source.tu;
+            out.tv = source.tv;
             out.sourceVertex = input.compactToScene[vertex.xref];
             out.chartIndex = vertex.chartIndex;
             if (vertex.atlasIndex > 0)

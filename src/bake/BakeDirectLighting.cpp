@@ -87,6 +87,10 @@ BakeSpectrum SampleLightVisibility(
    const uint32_t sampleCount = light.emitterRadius > 1e-5f ? BakeDirectLighting::kEmitterSamples : 1;
    const uint32_t shift = 32 - Log2Exact(BakeDirectLighting::kEmitterSamples);
    const Rotation rotation = RotationFromSeed(seed ^ 0xB5297A4D3F84D5B5ull);
+   // Light reaching the back face of the receiver sheet is filtered by the sheet at the texel:
+   // the sheet is infinitely thin, so entry and exit coincide with the shaded point — the
+   // physical core of backlit printed plastics. Evaluated once, constant across emitter samples.
+   const BakeSpectrum sheetTransmission = BakeEnvironmentAO::SheetTransmissionAtTexel(scene, texel.partIndex, texel.tu, texel.tv);
    double visibilityR = 0.0, visibilityG = 0.0, visibilityB = 0.0;
    uint32_t rays = 0;
 
@@ -125,9 +129,12 @@ BakeSpectrum SampleLightVisibility(
       // Stop just short of the emitter: the light source itself is not an occluder.
       const BakeSpectrum transmission
          = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(ox, oy, oz), Vertex3Ds(wx, wy, wz), max(dist - 1.f, 0.f), backSide ? texel.partIndex : 0xffffffffu);
-      visibilityR += transmission.r;
-      visibilityG += transmission.g;
-      visibilityB += transmission.b;
+      const float filterR = backSide ? sheetTransmission.r : 1.f;
+      const float filterG = backSide ? sheetTransmission.g : 1.f;
+      const float filterB = backSide ? sheetTransmission.b : 1.f;
+      visibilityR += transmission.r * filterR;
+      visibilityG += transmission.g * filterG;
+      visibilityB += transmission.b * filterB;
       rays++;
       // The bit-reversed Fibonacci sequence covers the emitter at every power-of-two prefix.
       // Fully open or fully occluded texels usually converge before the complete integration.

@@ -73,22 +73,24 @@ BakeGpuSceneData BakeGpuScene::Pack(const BakeScene &scene, const BakeReceiverSu
    const size_t texelCount = surface.coverage.size();
    result.texelCount = static_cast<uint32_t>(texelCount);
 
-   // Receiver texels: positions/normals for all texels, validity flag in the 4th component.
-   // The receiver part index travels in the otherwise unused 8th component for direct-light
-   // back-side self-crossing exemption.
-   result.texels.resize(texelCount * 8, 0.f);
+   // Receiver texels: positions/normals for all texels, validity flag in the 4th component,
+   // receiver part index in the 8th (direct-light back-side self-crossing exemption), mesh
+   // texture UV in the 9th/10th (receiver sheet transmission of backside lighting).
+   result.texels.resize(texelCount * 12, 0.f);
    for (size_t pixel = 0; pixel < texelCount; pixel++)
    {
       const BakeReceiverTexel &texel = surface.texels[pixel];
       const float valid = surface.coverage[pixel] != 0 ? 1.f : 0.f;
-      result.texels[pixel * 8 + 0] = texel.x;
-      result.texels[pixel * 8 + 1] = texel.y;
-      result.texels[pixel * 8 + 2] = texel.z;
-      result.texels[pixel * 8 + 3] = valid;
-      result.texels[pixel * 8 + 4] = texel.nx;
-      result.texels[pixel * 8 + 5] = texel.ny;
-      result.texels[pixel * 8 + 6] = texel.nz;
-      result.texels[pixel * 8 + 7] = static_cast<float>(texel.partIndex);
+      result.texels[pixel * 12 + 0] = texel.x;
+      result.texels[pixel * 12 + 1] = texel.y;
+      result.texels[pixel * 12 + 2] = texel.z;
+      result.texels[pixel * 12 + 3] = valid;
+      result.texels[pixel * 12 + 4] = texel.nx;
+      result.texels[pixel * 12 + 5] = texel.ny;
+      result.texels[pixel * 12 + 6] = texel.nz;
+      result.texels[pixel * 12 + 7] = static_cast<float>(texel.partIndex);
+      result.texels[pixel * 12 + 8] = texel.tu;
+      result.texels[pixel * 12 + 9] = texel.tv;
    }
 
    // Scene vertices: position+uv / normal interleaved as vec4 pairs

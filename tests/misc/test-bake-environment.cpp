@@ -548,6 +548,51 @@ TEST_CASE("Bake direct light visibility kernel")
       CHECK(transmission.b == doctest::Approx(1.f).epsilon(1e-5));
    }
 
+   SUBCASE("transmissive receiver texel filters its backside lighting")
+   {
+      // Light reaching the back face of a transmissive sheet is filtered by the sheet at the
+      // texel itself (the sheet is infinitely thin): the physical core of backlit plastics.
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int redIndex = scene.parts.back().materialIndex;
+      scene.materials[redIndex].transmission = 0.5f;
+      scene.materials[redIndex].baseR = 1.f;
+      scene.materials[redIndex].baseG = 0.f;
+      scene.materials[redIndex].baseB = 0.f;
+      const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size() - 1);
+      const BakeSpectrum filter = BakeEnvironmentAO::SheetTransmissionAtTexel(scene, partIndex, 0.5f, 0.5f);
+      CHECK(filter.r == doctest::Approx(0.5f).epsilon(1e-4));
+      CHECK(filter.g == doctest::Approx(0.f).epsilon(1e-4));
+      CHECK(filter.b == doctest::Approx(0.f).epsilon(1e-4));
+   }
+
+   SUBCASE("opaque receiver texel keeps the legacy passthrough")
+   {
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size() - 1);
+      const BakeSpectrum filter = BakeEnvironmentAO::SheetTransmissionAtTexel(scene, partIndex, 0.5f, 0.5f);
+      CHECK(filter.r == doctest::Approx(1.f).epsilon(1e-4));
+      CHECK(filter.g == doctest::Approx(1.f).epsilon(1e-4));
+      CHECK(filter.b == doctest::Approx(1.f).epsilon(1e-4));
+   }
+
+   SUBCASE("receiver crossing keeps the legacy ray-level passthrough")
+   {
+      // The sheet filtering happens at the texel level, so the ray-level receiver crossing
+      // stays unfiltered even for transmissive receivers (no double filtering).
+      BakeScene scene;
+      AppendHorizontalFloor(scene, 10.f);
+      const int redIndex = scene.parts.back().materialIndex;
+      scene.materials[redIndex].transmission = 0.5f;
+      BakeBvh bvh(scene.vertices, scene.indices);
+      const uint32_t partIndex = static_cast<uint32_t>(scene.parts.size() - 1);
+      const BakeSpectrum transmission = BakeEnvironmentAO::ShadowSpectralTransmittance(scene, bvh, Vertex3Ds(0.f, 0.f, 20.f), Vertex3Ds(0.f, 0.f, -1.f), 30.f, partIndex);
+      CHECK(transmission.r == doctest::Approx(1.f).epsilon(1e-4));
+      CHECK(transmission.g == doctest::Approx(1.f).epsilon(1e-4));
+      CHECK(transmission.b == doctest::Approx(1.f).epsilon(1e-4));
+   }
+
    SUBCASE("base texture color tints covered transmission")
    {
       BakeScene scene;

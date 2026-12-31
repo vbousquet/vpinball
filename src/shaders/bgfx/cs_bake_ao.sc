@@ -16,7 +16,7 @@ uniform vec4 u_bakeParams0; // x: firstSample, y: hemisphereSamples, z: maxDista
 uniform vec4 u_bakeParams1; // x: atlasWidth, y: atlasHeight, z: samplesPerChunk, w: firstChunk flag (overwrite instead of accumulate)
 
 // Scene data, all flat arrays indexed manually (typed buffers, portable across backends):
-BUFFER_RO(bu_texels, vec4, 0); // 2 entries/texel: (x,y,z,validFlag), (nx,ny,nz,partIndex)
+BUFFER_RO(bu_texels, vec4, 0); // 3 entries/texel: (x,y,z,validFlag), (nx,ny,nz,partIndex), (tu,tv,-,-)
 BUFFER_RO(bu_vertices, vec4, 1); // 2 entries/vertex: (x,y,z,tu), (nx,ny,nz,tv)
 BUFFER_RO(bu_triangles, vec4, 2); // 1 entry/triangle: uint bits (ia, ib, ic, partIndex)
 BUFFER_RO(bu_triIndices, vec4, 3); // BVH triangle reordering, 4 uints packed per entry
@@ -51,10 +51,10 @@ void main()
       return;
    uint pixelIndex = uint(pixel.y * width + pixel.x);
 
-   vec4 texel0 = bu_texels[pixelIndex * 2u];
+   vec4 texel0 = bu_texels[pixelIndex * 3u];
    if (texel0.w < 0.5)
       return; // not a receiver texel
-   vec4 texel1 = bu_texels[pixelIndex * 2u + 1u];
+   vec4 texel1 = bu_texels[pixelIndex * 3u + 1u];
    vec3 pos = texel0.xyz;
    vec3 nrm = texel1.xyz;
 

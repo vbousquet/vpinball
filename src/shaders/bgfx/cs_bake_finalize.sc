@@ -9,7 +9,7 @@
 
 uniform vec4 u_finalizeParams; // x: atlasWidth, y: atlasHeight, z: totalSampleCount, w: unused
 
-BUFFER_RO(bu_texels, vec4, 0); // 2 entries/texel: (x,y,z,validFlag), (nx,ny,nz,unused)
+BUFFER_RO(bu_texels, vec4, 0); // 3 entries/texel: (x,y,z,validFlag), (nx,ny,nz,partIndex), (tu,tv,-,-)
 
 IMAGE2D_RO(u_accum, rgba32f, 1);
 IMAGE2D_WO(u_output, rgba8, 2);
@@ -24,11 +24,11 @@ void main()
       return;
    uint pixelIndex = uint(pixel.y * width + pixel.x);
 
-   vec4 texel0 = bu_texels[pixelIndex * 2u];
+   vec4 texel0 = bu_texels[pixelIndex * 3u];
    vec4 encoded = vec4(0.5, 0.5, 0.5, 1.0); // neutral bent normal, fully visible (matches CPU raw init)
    if (texel0.w >= 0.5)
    {
-      vec4 texel1 = bu_texels[pixelIndex * 2u + 1u];
+      vec4 texel1 = bu_texels[pixelIndex * 3u + 1u];
       vec4 accum = imageLoad(u_accum, pixel);
       float invCount = 1.0 / max(u_finalizeParams.z, 1.0);
       float visibility = clamp(accum.x * invCount, 0.0, 1.0);

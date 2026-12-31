@@ -158,6 +158,8 @@ BakeReceiverSurface BakeSurface::RasterizeReceivers(const BakeUvLayout &uv)
             const float fw1 = static_cast<float>(cw1 / weightSum);
             const float fw2 = static_cast<float>(cw2 / weightSum);
             BakeReceiverTexel &out = surface.texels[pixel];
+            out.tu = fw0 * a.tu + fw1 * b.tu + fw2 * c.tu;
+            out.tv = fw0 * a.tv + fw1 * b.tv + fw2 * c.tv;
             out.x = fw0 * a.x + fw1 * b.x + fw2 * c.x;
             out.y = fw0 * a.y + fw1 * b.y + fw2 * c.y;
             out.z = fw0 * a.z + fw1 * b.z + fw2 * c.z;

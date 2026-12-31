@@ -73,6 +73,11 @@ float ShadowTransmittance(
 BakeSpectrum ShadowSpectralTransmittance(
    const BakeScene &scene, const BakeBvh &bvh, const Vertex3Ds &origin, const Vertex3Ds &direction, float maxDistance, uint32_t skipPartIndex = 0xffffffffu);
 
+// Transmission of the receiver sheet itself at one of its texels. Direct-light uses it to filter
+// backside lighting: light reaching the back face of a transmissive sheet (a printed plastic lit
+// from below) is filtered by the artwork at the texel, the sheet being infinitely thin.
+BakeSpectrum SheetTransmissionAtTexel(const BakeScene &scene, uint32_t partIndex, float u, float v);
+
 // Evaluate cosine-weighted visibility and the unoccluded directional weighted mean at one
 // receiver point. The stochastic mode is kept for validation references; production uses the
 // deterministic low-discrepancy sequence.

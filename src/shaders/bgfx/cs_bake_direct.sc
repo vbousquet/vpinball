@@ -15,7 +15,7 @@ uniform vec4 u_directParams0; // x: atlasWidth, y: atlasHeight, z: first row of 
 uniform vec4 u_directParams1; // x: surfaceBias, y: baked light count, z/w: unused
 
 // Scene data, all flat arrays indexed manually (typed buffers, portable across backends):
-BUFFER_RO(bu_texels, vec4, 0); // 2 entries/texel: (x,y,z,validFlag), (nx,ny,nz,receiverPartIndex)
+BUFFER_RO(bu_texels, vec4, 0); // 3 entries/texel: (x,y,z,validFlag), (nx,ny,nz,receiverPartIndex), (tu,tv,-,-)
 BUFFER_RO(bu_vertices, vec4, 1); // 2 entries/vertex: (x,y,z,tu), (nx,ny,nz,tv)
 BUFFER_RO(bu_triangles, vec4, 2); // 1 entry/triangle: uint bits (ia, ib, ic, partIndex)
 BUFFER_RO(bu_triIndices, vec4, 3); // BVH triangle reordering, 4 uints packed per entry
@@ -81,13 +81,16 @@ float bakeLightWeight(uint lightIndex, vec3 texelPos, vec3 texelNormal)
 // Integrate one light's spherical emitter through the spectral crossing kernel. Point lights
 // cost one ray; emitters use a deterministic bit-reversed Fibonacci sequence with the CPU's
 // fully-converged early out after eight samples.
-vec3 bakeSampleLightVisibility(uint lightIndex, vec3 texelPos, vec3 texelNormal, uint receiverPartIndex, uint seed, float surfaceBias, out uint rayCount)
+vec3 bakeSampleLightVisibility(uint lightIndex, vec3 texelPos, vec3 texelNormal, uint receiverPartIndex, vec2 texelUV, uint seed, float surfaceBias, out uint rayCount)
 {
    vec4 light0 = bu_lights[lightIndex * 2u];
    float emitterRadius = light0.w;
    uint sampleCount = emitterRadius > 1e-5 ? 16u : 1u;
    vec4 rotation = bakeRotationFromSeed(seed ^ 0x3f84d5b5u);
    vec3 visibility = vec3_splat(0.0);
+   // Light reaching the back face of the receiver sheet is filtered by the sheet at the texel
+   // (infinitely thin: entry and exit coincide) — the physical core of backlit printed plastics.
+   vec3 sheetTransmission = bakeReceiverSheetTransmission(receiverPartIndex, texelUV);
    uint rays = 0u;
 
    for (uint sampleIndex = 0u; sampleIndex < 16u; sampleIndex++)
@@ -114,7 +117,8 @@ vec3 bakeSampleLightVisibility(uint lightIndex, vec3 texelPos, vec3 texelNormal,
       vec3 origin = backSide ? texelPos + w * surfaceBias : texelPos + texelNormal * surfaceBias;
       uint skipPart = backSide ? receiverPartIndex : 0xffffffffu;
       // Stop just short of the emitter: the light source itself is not an occluder.
-      visibility += bakeShadowSpectralTransmittance(origin, w, max(dist - 1.0, 0.0), skipPart);
+      vec3 sampleVisibility = bakeShadowSpectralTransmittance(origin, w, max(dist - 1.0, 0.0), skipPart);
+      visibility += backSide ? sampleVisibility * sheetTransmission : sampleVisibility;
       rays++;
 
       // The bit-reversed Fibonacci sequence covers the emitter at every power-of-two prefix.
@@ -153,7 +157,7 @@ void main()
    for (uint initSlot = 0u; initSlot < 4u; initSlot++)
       imageStore(u_lightVisibility, bakeVisibilityPixel(pixel, initSlot), vec4_splat(1.0));
 
-   vec4 texel0 = bu_texels[pixelIndex * 2u];
+   vec4 texel0 = bu_texels[pixelIndex * 3u];
    if (texel0.w < 0.5)
    {
       imageStore(u_lightIndices, pixel, vec4_splat(0.0));
@@ -161,7 +165,8 @@ void main()
       return;
    }
 
-   vec4 texel1 = bu_texels[pixelIndex * 2u + 1u];
+   vec4 texel1 = bu_texels[pixelIndex * 3u + 1u];
+   vec4 texel2 = bu_texels[pixelIndex * 3u + 2u];
    vec3 texelPos = texel0.xyz;
    vec3 texelNormal = texel1.xyz;
    uint receiverPartIndex = uint(texel1.w);
@@ -210,7 +215,7 @@ void main()
       {
          uint seed = (pixelIndex + 1u) ^ ((selectedLightIndex + 1u) * 0x7f4a7c15u);
          uint rays = 0u;
-         vec3 visibility = bakeSampleLightVisibility(selectedLightIndex, texelPos, texelNormal, receiverPartIndex, seed, surfaceBias, rays);
+         vec3 visibility = bakeSampleLightVisibility(selectedLightIndex, texelPos, texelNormal, receiverPartIndex, texel2.xy, seed, surfaceBias, rays);
          evaluatedLightCount++;
          raysUsed += rays;
 
