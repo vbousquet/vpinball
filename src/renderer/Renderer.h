@@ -296,6 +296,12 @@ public:
    int GetSelectedAOMode() const;
    void SetAOMode(int mode); // 0=Disabled, 1=Static, 2=Dynamic, 3=Baked
    BakeRuntime* GetBakeRuntime() const { return m_bakeRuntime.get(); }
+   // Live editor bake control: editing does not bake by default since continuous rebaking severely
+   // degrades the editing experience. The editor opt-ins through the viewport toolbar, either with a
+   // manual one-shot trigger or with the continuous sync toggle. Play mode is unaffected (AO mode driven).
+   void SetEditorBakeSync(bool on);
+   bool GetEditorBakeSync() const { return m_editorBakeSync; }
+   void TriggerEditorBake(); // Manual one-shot bake (revalidation forced, rebakes even on unchanged inputs)
    // Bake-aware render mesh copy for a baked part submesh, once the bake is complete (nullptr otherwise).
    // Baked parts bind it instead of their original mesh; RenderMesh detects the copies and applies baked shading.
    std::shared_ptr<MeshBuffer> GetBakeRenderMesh(const IEditable* owner, int submeshOrdinal) const;
@@ -543,6 +549,8 @@ private:
    bool m_disableAO;
    std::unique_ptr<BakeRuntime> m_bakeRuntime;
    bool m_bakeShadingComplete = false;
+   bool m_editorBakeSync = false; // Live editor continuous rebaking toggle (see SetEditorBakeSync)
+   bool m_editorBakeManual = false; // A manually triggered editor bake is in flight (cleared on completion)
    std::shared_ptr<Sampler> m_aoDitherSampler = nullptr;
 
    std::shared_ptr<Sampler> m_envSampler = nullptr;

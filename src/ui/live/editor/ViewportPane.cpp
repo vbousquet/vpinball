@@ -616,7 +616,7 @@ void ViewportPane::ApplyTransformOpDelta()
          angle = ANGTORAD(m_op.numText[0].empty() ? 0.f : strtof(m_op.numText[0].c_str(), nullptr));
       else if (m_editor.IsSnapActive(EditorUI::SnapKind::Rotate) && m_editor.m_snapRotate > 0.f)
          angle = ANGTORAD(roundf(RADTOANG(angle) / m_editor.m_snapRotate) * m_editor.m_snapRotate);
-      // Rotation about the pivot in table space: T(-pivot)·R·T(pivot) post-multiplies the start
+      // Rotation about the pivot in table space: T(-pivot)Â·RÂ·T(pivot) post-multiplies the start
       // transform (the row-vector convention applies the left factor first); the row-vector
       // rotation spins the opposite way, hence the negated angle
       newTransform = m_op.startTransform * Matrix3D::MatrixTranslate(-m_op.pivot) * Matrix3D::MatrixRotate(-angle, axisDir) * Matrix3D::MatrixTranslate(m_op.pivot);
@@ -1244,6 +1244,44 @@ void ViewportPane::RenderPane(const AreaRect& rect, const int leafId)
          ImGui::SameLine();
       }
 
+#if defined(ENABLE_BGFX)
+      // Bake controls: baked lighting is opt-in while editing (continuous rebaking severely degrades
+      // the editing experience). Manual one-shot trigger, or continuous sync toggle; both are only
+      // meaningful for the rendered shading which is the single consumer of the baked data.
+      if (m_editor.m_renderer != nullptr)
+      {
+         Renderer* const renderer = m_editor.m_renderer.get();
+         const bool renderedShade = shade == Renderer::ShadeMode::Default;
+         const bool syncOn = renderer->GetEditorBakeSync();
+         ImGui::TextDisabled("|");
+         ImGui::SameLine();
+         ImGui::TextUnformatted("Bake:");
+         ImGui::SameLine();
+         if (!renderedShade || syncOn)
+            ImGui::BeginDisabled();
+         if (IconButtonInk(ICON_LC_PLAY, "##BakeOnce"))
+            renderer->TriggerEditorBake();
+         if (!renderedShade || syncOn)
+            ImGui::EndDisabled();
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", !renderedShade ? "Baking needs the rendered shading mode" : syncOn ? "Automatic baking is enabled" : "Bake the static lighting once");
+         ImGui::SameLine();
+         if (!renderedShade)
+            ImGui::BeginDisabled();
+         if (syncOn)
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+         if (IconButtonInk(ICON_LC_REFRESH_CW, "##BakeSync"))
+            renderer->SetEditorBakeSync(!syncOn);
+         if (syncOn)
+            ImGui::PopStyleColor();
+         if (!renderedShade)
+            ImGui::EndDisabled();
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", !renderedShade ? "Baking needs the rendered shading mode" : syncOn ? "Automatic baking on scene edits" : "Bake automatically on scene edits");
+         ImGui::SameLine();
+      }
+#endif
+
       if (m_viewType == ViewMode::EditorCam)
       {
          // Reference space axes toggle (the axes reference of the space shared by the selection)
@@ -1535,7 +1573,7 @@ void ViewportPane::RenderToolShelf()
    if (open)
    {
       // Edit mode selection (armed on the pane under the mouse): an operation mode shows the gizmo on
-      // the selected parts and lets it be manipulated interactively — it is a mode, not a modal action
+      // the selected parts and lets it be manipulated interactively â€” it is a mode, not a modal action
       // like the G / R / S keys, so the buttons stay enabled without any selection
       for (const auto& mode : editModes)
       {
@@ -1545,7 +1583,7 @@ void ViewportPane::RenderToolShelf()
          Tip(mode.title, mode.shortcut);
       }
 
-      // Measure mode: the last of the modes — click-drag measures a 3D distance (X/Y/Z constrain it, Shift for planes)
+      // Measure mode: the last of the modes â€” click-drag measures a 3D distance (X/Y/Z constrain it, Shift for planes)
       {
          const bool active = m_measureMode;
          if (ToolButton(ICON_LC_RULER, active))
@@ -2901,7 +2939,7 @@ void ViewportPane::RenderUI(ImDrawList* const overlayDrawList)
             if (m_predefinedView != PredefinedView::None && haveRay)
             {
                // 2D ortho views: the click carries no depth (and the playfield plane is edge-on in front/side
-               // views), so the measurement starts in the plane facing the view through the camera target —
+               // views), so the measurement starts in the plane facing the view through the camera target â€”
                // the same plane unconstrained drags then measure in, making them true 2D view measurements
                Matrix3D viewInverse(m_camView);
                viewInverse.Invert();

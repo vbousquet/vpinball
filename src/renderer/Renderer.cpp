@@ -2082,10 +2082,31 @@ void Renderer::Render3DScene()
    // The bake runtime consumes the initialized rest-pose table state. Baking also runs when a bake
    // inspection mode is active, independently of the selected ambient-occlusion mode.
    const InfoMode infoMode = g_pplayer != nullptr ? g_pplayer->GetInfoMode() : IF_NONE;
-   const bool bakeRequested = GetAOMode() == static_cast<int>(AOMode::Baked) || infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO || infoMode == IF_BAKE_BENT_NORMAL
-      || infoMode == IF_BAKE_DIRECT_LIGHT || infoMode == IF_BAKE_DIRECT_SLOTS;
+   const bool bakeInspection = infoMode == IF_BAKE_UV || infoMode == IF_BAKE_AO || infoMode == IF_BAKE_BENT_NORMAL || infoMode == IF_BAKE_DIRECT_LIGHT || infoMode == IF_BAKE_DIRECT_SLOTS;
+   bool bakeRequested = bakeInspection;
+   if (!bakeRequested && GetAOMode() == static_cast<int>(AOMode::Baked))
+   {
+      // Live editing does not bake by default: continuous rebaking severely degrades the editing
+      // experience, so the editor opt-ins through the viewport toolbar (manual one-shot or continuous
+      // sync), and only while at least one viewport actually consumes the shaded result. Play mode is
+      // unaffected: the bake follows the selected AO mode. Without any bake data, baked shading simply
+      // does not bind (no bake-aware mesh copies exist), so the default editor experience carries no
+      // baked lighting at all.
+      const bool liveEditing = g_pplayer != nullptr && g_pplayer->m_liveUI != nullptr && g_pplayer->m_liveUI->IsEditorUIOpened() && m_table->m_liveBaseTable == nullptr;
+      if (liveEditing)
+      {
+         bool anyRenderedView = false;
+         for (const RenderView* view : m_renderViews)
+            anyRenderedView |= view->GetShadeMode() == RenderView::ShadeMode::Default;
+         bakeRequested = (m_editorBakeSync || m_editorBakeManual) && anyRenderedView;
+      }
+      else
+         bakeRequested = true;
+   }
    m_bakeRuntime->Update(m_table, bakeRequested);
    const bool bakeComplete = m_bakeRuntime->GetStatus().state == BakeRuntime::State::Complete;
+   if (m_editorBakeManual && bakeComplete)
+      m_editorBakeManual = false;
    // Environment shading is composited into the accumulated static prerender. Since the bake is
    // asynchronous, refresh that prerender once when the final denoised data becomes available.
    if (bakeComplete && !m_bakeShadingComplete && GetAOMode() == static_cast<int>(AOMode::Baked))
@@ -2513,7 +2534,7 @@ static bool IsAnyDisplaySettingsPageOpened()
 }
 
 // The frontend renders on the playfield window: embedded ancillary panes would
-// overlay it — only actual ancillary windows are kept for its theme outputs. The
+// overlay it â€” only actual ancillary windows are kept for its theme outputs. The
 // configured output mode is preserved so it can be edited and applies to play
 // sessions; embedded content is only suppressed while the frontend runs.
 static bool IsEmbeddedOutputSuppressedInFrontend(const VPX::RenderOutput& output)
@@ -3037,6 +3058,22 @@ void Renderer::SetPFReflectionMode(RenderProbe::ReflectionMode mode)
 }
 
 int Renderer::GetSelectedAOMode() const { return static_cast<int>(DecodeAOMode(m_disableAO, m_dynamicAO)); }
+
+void Renderer::SetEditorBakeSync(const bool on)
+{
+   if (m_editorBakeSync == on)
+      return;
+   m_editorBakeSync = on;
+   // Enabling sync on an edited scene must pick up the pending invalidation: it is already latched
+   // in the bake runtime's dirty state, so no explicit invalidation is needed here.
+}
+
+void Renderer::TriggerEditorBake()
+{
+   m_editorBakeManual = true;
+   if (m_bakeRuntime != nullptr)
+      m_bakeRuntime->Invalidate(true); // Force: a manual trigger rebakes even when inputs are unchanged
+}
 
 void Renderer::SetAOMode(int mode)
 {
