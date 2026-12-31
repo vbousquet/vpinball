@@ -68,7 +68,7 @@ public:
    // pixels with atomic depth competition (2 passes), then dilate the payload into small holes. The matrices are the
    // per eye view, view inverse, (flipped) projection and projection inverse, 'matData' indexing them [matrix][eye]
    void SetComputePPR(bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex, const int fullWidth,
-      const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData);
+      const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const int planeSkipMask);
 #endif
    void SetDrawMesh(Shader* shader, std::shared_ptr<MeshBuffer> mb, const RenderDevice::PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount, const bool isTransparent, const float depth);
 #if defined(ENABLE_BGFX)
@@ -147,6 +147,7 @@ private:
    int m_pprEyes = 1;
    float m_pprTableWidth = 0.f;
    float m_pprTableHeight = 0.f;
+   int m_pprPlaneSkipMask = 0;
    Matrix3D m_pprMat[8]; // [view, viewInv, proj, projInv] x [eye0, eye1]
 #endif
 

@@ -1766,8 +1766,27 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
       pprMat[4 + eye] = matProj[srcEye];
       pprMat[6 + eye] = matProjInv[srcEye];
    }
+   // Planes covered by a reflection probe are not computed: the probe is their reflection provider.
+   // The canonical planes are axis aligned (probe plane equation: dot(n, x) + w = 0)
+   int pprPlaneSkipMask = 0;
+   {
+      const float tableW = r->m_table->m_right;
+      const vec3 canonicalN[4] = { vec3(0.f, 0.f, 1.f), vec3(1.f, 0.f, 0.f), vec3(-1.f, 0.f, 0.f), vec3(0.f, 1.f, 0.f) };
+      const float canonicalW[4] = { 0.f, 0.f, tableW, 0.f };
+      for (int plane = 0; plane < 4; plane++)
+         for (int probeIdx = 0; probeIdx < ssrProbeCount; probeIdx++)
+         {
+            const vec4& pl = ssrProbePlanes[probeIdx];
+            const vec3 probeN(pl.x, pl.y, pl.z);
+            if ((probeN.Dot(canonicalN[plane]) > 0.99f) && (fabsf(pl.w - canonicalW[plane]) < 1.f))
+            {
+               pprPlaneSkipMask |= 1 << plane;
+               break;
+            }
+         }
+   }
    rd->ComputePPR(prepassRT, prepassRT->GetDepthTextureHandle(), m_pprDepthCompTex, m_pprPayloadTex[0], m_pprPayloadTex[1], width, height, nEyes, r->m_table->m_right, r->m_table->m_bottom,
-      pprMat, "SSR PPR Entries"s);
+      pprMat, "SSR PPR Entries"s, pprPlaneSkipMask);
 
 
    // 2. Half resolution deterministic mirror march against the HiZ pyramid (screen space cone tracing:

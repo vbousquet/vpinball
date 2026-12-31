@@ -148,7 +148,7 @@ public:
    // Record the pixel-projected reflection entry computation (planar reflectors of the playfield): clear, scatter
    // with atomic depth competition, hole dilation. matData holds [view, viewInv, proj, projInv] x [eye0, eye1]
    void ComputePPR(RenderTarget* dependencyRT, bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex,
-      const int fullWidth, const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const string& name);
+      const int fullWidth, const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const string& name, const int planeSkipMask);
 #endif
    void DrawMesh(Shader* shader, const bool isTranparentPass, const Vertex3Ds& center, const float depthBias, std::shared_ptr<MeshBuffer> mb, const PrimitiveTypes type, const uint32_t startIndex, const uint32_t indexCount);
 #if defined(ENABLE_BGFX)
@@ -499,6 +499,7 @@ public:
       = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
    bgfx::UniformHandle m_pprRegionUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_pprGeomUniform = BGFX_INVALID_HANDLE;
+   bgfx::UniformHandle m_pprSkipUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_pprMatViewUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_pprMatViewInvUniform = BGFX_INVALID_HANDLE;
    bgfx::UniformHandle m_pprMatProjUniform = BGFX_INVALID_HANDLE;

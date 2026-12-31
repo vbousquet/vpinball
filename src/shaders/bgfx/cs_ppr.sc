@@ -40,6 +40,7 @@ IMAGE2D_WO(u_pprPayloadOut, rg32f, 2); // Payload table, output of the fill pass
 
 uniform vec4 u_pprRegion; // xy = region size, zw = full resolution size
 uniform vec4 u_pprGeom;   // xy = table width/height, z = plane self exclusion distance, w = eye count
+uniform vec4 u_pprSkip;   // x = bitmask of the planes covered by a reflection probe (their entries are not computed)
 uniform mat4 u_matView[2];
 uniform mat4 u_matViewInv[2];
 uniform mat4 u_matProj[2];
@@ -156,8 +157,11 @@ void main() {
    const vec3 posV = pprDepthToViewPos(uv, depth, eye);
    const vec3 posW = mul(u_matViewInv[eye], vec4(posV, 1.0)).xyz;
    const vec2 regionSize = u_pprRegion.xy;
+   const int skipMask = int(u_pprSkip.x + 0.5);
    for (int plane = 0; plane < 4; plane++)
    {
+      if ((skipMask & (1 << plane)) != 0) // Plane covered by a reflection probe: the probe is its provider, no entries needed
+         continue;
       const vec4 proj = pprScatterTarget(posW, plane, eye);
       if (proj.w == 0.0)
          continue;
@@ -196,6 +200,10 @@ void main() {
    const int nEyes = int(u_pprGeom.w);
    const ivec2 size = regionSize * ivec2(2, 2 * nEyes);
    if (any(greaterThanEqual(pos, size)))
+      return;
+   // Planes covered by a reflection probe are not computed at all: the probe is their reflection provider
+   const int fillPlane = (pos.x / regionSize.x) + 2 * ((pos.y / regionSize.y) % 2);
+   if ((int(u_pprSkip.x + 0.5) & (1 << fillPlane)) != 0)
       return;
    const vec2 center = imageLoad(u_pprPayloadIn, pos).xy;
    if (center.x != 0.0)

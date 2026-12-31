@@ -183,6 +183,7 @@ void RenderCommand::Execute(const int nInstances, const bool log)
          m_rd->m_pprMatViewInvUniform = bgfx::createUniform("u_matViewInv", bgfx::UniformType::Mat4, 2);
          m_rd->m_pprMatProjUniform = bgfx::createUniform("u_matProj", bgfx::UniformType::Mat4, 2);
          m_rd->m_pprMatProjInvUniform = bgfx::createUniform("u_matProjInv", bgfx::UniformType::Mat4, 2);
+         m_rd->m_pprSkipUniform = bgfx::createUniform("u_pprSkip", bgfx::UniformType::Vec4);
          m_rd->m_pprDepthSamplerUniform = bgfx::createUniform("u_DepthSampler", bgfx::UniformType::Sampler);
       }
       const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
@@ -209,6 +210,8 @@ void RenderCommand::Execute(const int nInstances, const bool log)
          bgfx::setUniform(m_rd->m_pprRegionUniform, region);
          const float geom[4] = { m_pprTableWidth, m_pprTableHeight, 2.0f /* reflector surface self exclusion distance */, (float)m_pprEyes };
          bgfx::setUniform(m_rd->m_pprGeomUniform, geom);
+         const float skip[4] = { (float)m_pprPlaneSkipMask, 0.0f, 0.0f, 0.0f };
+         bgfx::setUniform(m_rd->m_pprSkipUniform, skip);
          bgfx::setUniform(m_rd->m_pprMatViewUniform, &m_pprMat[0], 2);
          bgfx::setUniform(m_rd->m_pprMatViewInvUniform, &m_pprMat[2], 2);
          bgfx::setUniform(m_rd->m_pprMatProjUniform, &m_pprMat[4], 2);
@@ -548,7 +551,7 @@ void RenderCommand::SetComputeMips(bgfx::TextureHandle srcTex, bgfx::TextureHand
 }
 
 void RenderCommand::SetComputePPR(bgfx::TextureHandle depthTex, bgfx::TextureHandle depthCompTex, bgfx::TextureHandle payloadInTex, bgfx::TextureHandle payloadOutTex, const int fullWidth,
-   const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData)
+   const int fullHeight, const int nEyes, const float tableWidth, const float tableHeight, const Matrix3D* matData, const int planeSkipMask)
 {
    m_command = Command::RC_COMPUTE_PPR;
    m_pprDepthTex = depthTex;
@@ -562,6 +565,7 @@ void RenderCommand::SetComputePPR(bgfx::TextureHandle depthTex, bgfx::TextureHan
    m_pprTableHeight = tableHeight;
    for (int i = 0; i < 8; i++)
       m_pprMat[i] = matData[i];
+   m_pprPlaneSkipMask = planeSkipMask;
 }
 #endif
 
