@@ -156,7 +156,7 @@ RenderTarget::RenderTarget(RenderDevice* const rd, const SurfaceType type, const
    const bool hasMips = withMipmaps && (nMSAASamples == 1) && ((bgfx::getCaps()->formats[m_colorFormat] & BGFX_CAPS_FORMAT_TEXTURE_MIP_AUTOGEN) != 0);
    m_color_tex = bgfx::createTexture2D(m_width, m_height, hasMips, m_nLayers, m_colorFormat, texFlags);
    m_color_sampler = std::make_shared<Sampler>(m_rd, name + ".Color", m_type, m_color_tex, m_colorFormat, m_width, m_height, false);
-   assert(!withExtraColorAttachment || (nMSAASamples == 1 && !hasMips)); // MRT only implemented for plain non MSAA targets
+   assert(!withExtraColorAttachment || !hasMips); // MRT is not implemented for mipmapped targets
    if (withExtraColorAttachment)
    {
       m_color_tex2 = bgfx::createTexture2D(m_width, m_height, false, m_nLayers, bgfx::TextureFormat::RGBA16F, texFlags);
@@ -665,7 +665,11 @@ void RenderTarget::UpdateDepthSampler(bool insideBeginEnd)
 RenderTarget* RenderTarget::Duplicate(const string& name, const bool shareDepthSurface)
 {
    assert(!m_is_back_buffer);
+#if defined(ENABLE_BGFX)
+   return new RenderTarget(m_rd, m_type, name, m_width, m_height, m_format, m_has_depth, m_nMSAASamples, "Failed to duplicate render target", shareDepthSurface ? this : nullptr, false, bgfx::isValid(m_color_tex2));
+#else
    return new RenderTarget(m_rd, m_type, name, m_width, m_height, m_format, m_has_depth, m_nMSAASamples, "Failed to duplicate render target", shareDepthSurface ? this : nullptr);
+#endif
 }
 
 void RenderTarget::CopyTo(RenderTarget* const dest, const bool copyColor, const bool copyDepth,
@@ -702,6 +706,19 @@ void RenderTarget::CopyTo(RenderTarget* const dest, const bool copyColor, const 
             dst.z = pz2 + z;
             dst.depth = 1;
             bgfx::blit(m_rd->m_activeViewId, dst, src);
+            // The second color attachment (specular sideband of the HiZ SSR) is copied alongside the main one
+            if (bgfx::isValid(m_color_tex2) && bgfx::isValid(dest->m_color_tex2))
+            {
+               src.init(m_color_tex2, px1, py1, pw1, ph1);
+               src.mip = 0;
+               src.z = pz1 + z;
+               src.depth = 1;
+               dst.init(dest->m_color_tex2, px2, py2, pw2, ph2);
+               dst.mip = 0;
+               dst.z = pz2 + z;
+               dst.depth = 1;
+               bgfx::blit(m_rd->m_activeViewId, dst, src);
+            }
          }
          if (m_has_depth && dest->m_has_depth && copyDepth)
          {
