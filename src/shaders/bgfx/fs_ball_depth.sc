@@ -54,6 +54,8 @@ uniform mat4 orientation; // unit sphere object space to world space (rot * scal
 // Per part screen space reflection attributes written to the second color attachment of the prepass:
 // x = perceptual roughness, y = reflection strength (consumed by the HiZ SSR pipeline)
 uniform vec4 ssrAttributes;
+// Perceptual roughness of the shaded material (the legacy probe roughness in the attributes is unused)
+uniform vec4 ssrMaterial;
 #endif
 
 void main()
@@ -115,7 +117,7 @@ void main()
         #else
             gl_FragData[0] = vec4(N.xy, 0.0, 1.0);
         #endif
-        gl_FragData[1] = vec4(max(ssrAttributes.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
+        gl_FragData[1] = vec4(max(ssrMaterial.x, 0.0), max(ssrAttributes.y, 0.0), 0.0, 0.0);
     #else
         gl_FragColor = vec4_splat(0.0);
     #endif

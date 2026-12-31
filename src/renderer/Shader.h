@@ -442,7 +442,7 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_pprParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
-   SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbePlanes, 4),
+   SHADER_UNIFORM(ShaderUniformType::Float4v, u_ssrProbePlanes, 4),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrMaterial, 1),
