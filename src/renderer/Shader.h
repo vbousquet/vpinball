@@ -463,7 +463,7 @@ enum class ShaderUniform : unsigned int
       tex_ssr_accum, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_NONE), // SSR accumulated reflection (same slot as history, read in the resolve pass)
    SHADER_SAMPLER(tex_ssr_ppr, 15, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP,
       SamplerFilter::SF_NONE), // Pixel-projected reflection payload tables (same slot as history data, not bound in the same passes)
-   SHADER_SAMPLER(tex_ssr_probe, 14, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP,
+   SHADER_SAMPLER(tex_ssr_probe, 10, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP,
       SamplerFilter::SF_BILINEAR), // Playfield probe mip chain, fallback of occluded/off screen reflection rays (same slot as history, not bound in the same passes)
    //SHADER_SAMPLER(tex_tonemap_lut, 6, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_BILINEAR), // Tonemap LUT
    SHADER_SAMPLER(edgesTex, 7, SamplerAddressMode::SA_CLAMP, SamplerAddressMode::SA_CLAMP, SamplerFilter::SF_TRILINEAR), // SMAA

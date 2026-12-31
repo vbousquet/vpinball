@@ -29,7 +29,7 @@ SAMPLER2DSTEREO(tex_normals,    6);  // Depth prepass color attachment: xy = sha
 SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
 SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
 SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
-SAMPLER2DSTEREO(tex_ssr_probe,  14); // Playfield reflection probe mip chain (fallback content of occluded/off screen rays)
+SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (fallback content of occluded/off screen rays)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 
 uniform vec4 u_ssrProbeParams; // x = probe valid flag (rendered and chained this frame)
@@ -144,6 +144,14 @@ void main()
    const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
    {
       pprPlane = pprReflectorPlane(posW, normalW);
+      // Receivers of the playfield plane covered by the reflection probe leave the chain empty handed like
+      // the pixel-projected ones: the probe is the primary provider of its plane, gathered exactly in the
+      // resolve pass (its mirrored render shares the receiver view projection and covers off screen content)
+      if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+      {
+         gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.0, 1.0, 1.0, 1.0) : vec4(0.0, 0.0, 0.0, 0.0);
+         return;
+      }
       if (pprPlane >= 0)
       {
          const vec2 regionSize = u_ssrHizScreen.xy; // The entry tables are full resolution

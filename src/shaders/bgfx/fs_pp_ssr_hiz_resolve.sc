@@ -26,6 +26,7 @@ SAMPLER2DSTEREO(tex_ssr_accum,   14); // Half resolution accumulated reflection
 SAMPLER2DSTEREO(tex_ssr_hiz,     12); // HiZ pyramid (only referenced by the unused marcher in the shared header)
 SAMPLER2DSTEREO(tex_ssr_color,   13); // Roughness prefiltered lit scene color pyramid
 SAMPLER2D(tex_ssr_ppr,           15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
+SAMPLER2DSTEREO(tex_ssr_probe,     10); // Playfield reflection probe mip chain (primary content of the playfield plane reflections)
 
 uniform vec4 u_ssrHizParams; // w = HiZ mip count - 1
 uniform vec4 u_ssrHizScreen; // xy = full resolution size, zw = half resolution size
@@ -100,6 +101,23 @@ void main()
    // field, so receiver curvature does not alias it. Skipped in debug mode, the reflection sources
    // visualization flowing through the accumulated chain instead
    const int pprPlane = (u_ssrProbeParams.y < 0.5) ? pprReflectorPlane(mul(mPprViewInv, vec4(posV, 1.0)).xyz, mul(mPprViewInv, vec4(N, 0.0)).xyz) : -1;
+
+   // Exact planar reflections of the playfield probe: receivers on the playfield plane are mirrored by the
+   // probe render (the mirrored camera shares the receiver view projection, so the reflected content projects
+   // to the receiver's own screen position), covering off screen content the pixel-projected tables can not.
+   // The probe is the primary provider of its plane: it is gathered here exactly, at full resolution, the
+   // pixel-projected entries of the plane applying only when no probe covers it
+   if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+   {
+      const float clampedRoughness = max(roughness, 0.12);
+      const float aperture = 2.0 * clampedRoughness * clampedRoughness;
+      const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1];
+      const float footprint = max(aperture * projScale, 1.0);
+      const float probeLod = clamp(log2(footprint), 0.0, u_ssrHizParams.w);
+      const vec3 probeRad = texStereoLod(tex_ssr_probe, u, probeLod).rgb;
+      gl_FragColor = vec4(color0 + strength * fresnelW * probeRad, 1.0);
+      return;
+   }
    if (pprPlane >= 0)
    {
       const vec2 regionSize = u_ssrHizScreen.xy; // The entry tables are full resolution
