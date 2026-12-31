@@ -340,8 +340,8 @@ void main() {
    float occlusion = saturate(orm.x * pbrOcclusionFactor);
    const float transmission = pbrTransmission * orm.w;
    #ifdef BAKE_UV
-      // Baked environment occlusion and bent normal of the receiver. Transparent receivers are not baked;
-      // their materials use the plain PBR variants, so valid receiver texels are guaranteed here.
+      // Baked environment occlusion and bent normal of the receiver. Transparent receivers are baked like
+      // any other part; valid receiver texels are guaranteed in the bake variants.
       vec3 bentW = vec3_splat(0.0);
       BRANCH if (u_bakeParams.w != 0.0)
       {
