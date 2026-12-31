@@ -1580,13 +1580,16 @@ void RenderView::ReleaseHiZSSRResources()
       bgfx::destroy(m_ssrColorTex);
       m_ssrColorTex = BGFX_INVALID_HANDLE;
    }
-   if (bgfx::isValid(m_ssrProbeTex))
+   for (int i = 0; i < MAX_SSR_PROBES; i++)
    {
-      m_ssrProbeSampler->Invalidate();
-      bgfx::destroy(m_ssrProbeTex);
-      m_ssrProbeTex = BGFX_INVALID_HANDLE;
+      if (bgfx::isValid(m_ssrProbeTex[i]))
+      {
+         m_ssrProbeSampler[i]->Invalidate();
+         bgfx::destroy(m_ssrProbeTex[i]);
+         m_ssrProbeTex[i] = BGFX_INVALID_HANDLE;
+      }
+      m_ssrProbeChainWidth[i] = m_ssrProbeChainHeight[i] = m_ssrProbeChainLayers[i] = 0;
    }
-   m_ssrProbeChainWidth = m_ssrProbeChainHeight = m_ssrProbeChainLayers = 0;
    delete m_ssrTraceRT;
    m_ssrTraceRT = nullptr;
    delete m_ssrDenoiseRT;
@@ -1692,40 +1695,61 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->GenerateMipChain(prepassRT, prepassRT->GetDepthTextureHandle(), m_ssrHiZTex, width, height, layers, true, "SSR HiZ Pyramid"s);
    rd->GenerateMipChain(renderedRT, renderedRT->GetColorTextureHandle(), m_ssrColorTex, width, height, layers, false, "SSR Color Pyramid"s);
 
-   // 1c. Mip chain of the playfield reflection probe, the fallback content of the reflection rays whose
-   // correct content is off screen or occluded (unrecoverable in screen space: typically the backbox and
-   // the upper cabinet mirrored in the playfield at steep camera angles). The probe is rendered mirrored
-   // across the playfield plane with the regular view projection, so it is screen aligned with the receiver
-   // pixel and holds linear scene radiance, directly usable as a roughness prefiltered pyramid. It is only
-   // rendered when the static prepass is available (see primitive rendering), its static content being then
-   // free per frame after accumulation.
-   RenderTarget* probeRT = nullptr;
+   // 1c. Mip chains of the planar reflection probes, the primary reflection content of the receivers on
+   // their projection plane: each probe is rendered mirrored across its plane with the regular view
+   // projection, so it is screen aligned with the receiver pixel and holds linear scene radiance, directly
+   // usable as a roughness prefiltered pyramid. The chain triggers the rendering of every active probe
+   // itself, the probes defining projection planes independent of any part assignment, covering off screen
+   // content unrecoverable in screen space (typically the backbox and the upper cabinet mirrored in the
+   // playfield at steep camera angles). Probes are only rendered when the static prepass is available
+   // (see primitive rendering), their static content being then free per frame after accumulation.
+   RenderTarget* probeRTs[MAX_SSR_PROBES] = {};
+   vec4 ssrProbePlanes[MAX_SSR_PROBES];
+   for (int i = 0; i < MAX_SSR_PROBES; i++)
+      ssrProbePlanes[i] = vec4(0.f, 0.f, 0.f, 1000000.f); // Plane no receiver can lie on
+   int ssrProbeCount = 0;
    if (IsUsingStaticPrepass() || IsEditorView())
-      if (RenderProbe* const probe = r->m_table->GetRenderProbe(RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME))
-         probeRT = probe->GetRenderedTexture();
-   if (probeRT != nullptr)
-   {
-      const int probeWidth = probeRT->GetWidth(), probeHeight = probeRT->GetHeight(), probeLayers = probeRT->m_nLayers;
-      if (m_ssrProbeChainWidth != probeWidth || m_ssrProbeChainHeight != probeHeight || m_ssrProbeChainLayers != probeLayers)
+      for (RenderProbe* const probe : r->m_table->m_vrenderprobe)
       {
-         if (bgfx::isValid(m_ssrProbeTex))
-         {
-            m_ssrProbeSampler->Invalidate();
-            bgfx::destroy(m_ssrProbeTex);
-            m_ssrProbeTex = BGFX_INVALID_HANDLE;
-         }
-         m_ssrProbeChainWidth = probeWidth;
-         m_ssrProbeChainHeight = probeHeight;
-         m_ssrProbeChainLayers = probeLayers;
-         m_ssrProbeTex
-            = bgfx::createTexture2D(probeWidth, probeHeight, true, probeLayers, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-         if (bgfx::isValid(m_ssrProbeTex))
-            m_ssrProbeSampler = std::make_shared<Sampler>(rd, "SSR.Probe"s, sceneRT->m_type, m_ssrProbeTex, bgfx::TextureFormat::RGBA16F, probeWidth, probeHeight, false);
+         if (ssrProbeCount >= MAX_SSR_PROBES)
+            break;
+         if (probe->GetType() != RenderProbe::PLANE_REFLECTION || probe->GetReflectionMode() == RenderProbe::REFL_NONE)
+            continue;
+         // Lazy update: the probes are the planar reflection providers of the chain, rendered whether or not a part references them
+         RenderTarget* const probeRT = probe->Render(0);
+         if (probeRT == nullptr)
+            continue; // Not yet rendered (first frames)
+         probeRTs[ssrProbeCount] = probeRT;
+         probe->GetReflectionPlane(ssrProbePlanes[ssrProbeCount]);
+         ssrProbeCount++;
       }
-      if (bgfx::isValid(m_ssrProbeTex))
-         rd->GenerateMipChain(probeRT, probeRT->GetColorTextureHandle(), m_ssrProbeTex, probeWidth, probeHeight, probeLayers, false, "SSR Probe Pyramid"s);
+   for (int probeIdx = 0; probeIdx < ssrProbeCount; probeIdx++)
+   {
+      RenderTarget* const probeRT = probeRTs[probeIdx];
+      const int probeWidth = probeRT->GetWidth(), probeHeight = probeRT->GetHeight(), probeLayers = probeRT->m_nLayers;
+      if (m_ssrProbeChainWidth[probeIdx] != probeWidth || m_ssrProbeChainHeight[probeIdx] != probeHeight || m_ssrProbeChainLayers[probeIdx] != probeLayers)
+      {
+         if (bgfx::isValid(m_ssrProbeTex[probeIdx]))
+         {
+            m_ssrProbeSampler[probeIdx]->Invalidate();
+            bgfx::destroy(m_ssrProbeTex[probeIdx]);
+            m_ssrProbeTex[probeIdx] = BGFX_INVALID_HANDLE;
+         }
+         m_ssrProbeChainWidth[probeIdx] = probeWidth;
+         m_ssrProbeChainHeight[probeIdx] = probeHeight;
+         m_ssrProbeChainLayers[probeIdx] = probeLayers;
+         m_ssrProbeTex[probeIdx]
+            = bgfx::createTexture2D(probeWidth, probeHeight, true, probeLayers, bgfx::TextureFormat::RGBA16F, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+         if (bgfx::isValid(m_ssrProbeTex[probeIdx]))
+            m_ssrProbeSampler[probeIdx] = std::make_shared<Sampler>(rd, "SSR.Probe"s, sceneRT->m_type, m_ssrProbeTex[probeIdx], bgfx::TextureFormat::RGBA16F, probeWidth, probeHeight, false);
+      }
+      if (bgfx::isValid(m_ssrProbeTex[probeIdx]))
+         rd->GenerateMipChain(probeRT, probeRT->GetColorTextureHandle(), m_ssrProbeTex[probeIdx], probeWidth, probeHeight, probeLayers, false, "SSR Probe Pyramid"s);
       else
-         probeRT = nullptr;
+      {
+         probeRTs[probeIdx] = nullptr;
+         ssrProbePlanes[probeIdx] = vec4(0.f, 0.f, 0.f, 1000000.f); // No receiver can lie on this plane
+      }
    }
 
    // 1b. Compute the pixel-projected reflection entries of the 4 planar reflectors of the playfield
@@ -1758,13 +1782,17 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_hiz, m_ssrHiZSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
-   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe, probeRT != nullptr ? m_ssrProbeSampler : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe, probeRTs[0] != nullptr ? m_ssrProbeSampler[0] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe1, probeRTs[1] != nullptr ? m_ssrProbeSampler[1] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe2, probeRTs[2] != nullptr ? m_ssrProbeSampler[2] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe3, probeRTs[3] != nullptr ? m_ssrProbeSampler[3] : m_ssrColorSampler);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbePlanes, ssrProbePlanes, 4);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
    rd->m_FBShader->SetVector(
       ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
-   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, g_pplayer->m_ssrEnvFallback ? 1.f : 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, (float)ssrProbeCount, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, g_pplayer->m_ssrEnvFallback ? 1.f : 0.f, 0.f);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_env, r->m_envSampler);
    const vec4 ssrEnvScale(r->m_table->m_envEmissionScale * r->m_sceneLighting.GetGlobalEmissionScale(), (float)(r->m_envSampler ? r->m_envSampler->GetHeight() : 1), 0.f, 0.f);
    rd->m_FBShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &ssrEnvScale);
@@ -1823,7 +1851,11 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_accum, accumWriteRT->GetColorSampler());
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_color, m_ssrColorSampler);
    rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_ppr, m_pprPayloadSampler);
-   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe, probeRT != nullptr ? m_ssrProbeSampler : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe, probeRTs[0] != nullptr ? m_ssrProbeSampler[0] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe1, probeRTs[1] != nullptr ? m_ssrProbeSampler[1] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe2, probeRTs[2] != nullptr ? m_ssrProbeSampler[2] : m_ssrColorSampler);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_ssr_probe3, probeRTs[3] != nullptr ? m_ssrProbeSampler[3] : m_ssrColorSampler);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbePlanes, ssrProbePlanes, 4);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProj, &matProj[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::matProjInv, &matProjInv[0], nEyes);
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
@@ -1831,7 +1863,7 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
       ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizScreen, (float)width, (float)height, (float)halfWidth, (float)halfHeight);
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f, 4.f, 0.f, maxMipLevel);
-   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, (float)ssrProbeCount, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
    rd->m_FBShader->SetVector(ShaderUniform::w_h_height, (float)(1.0 / halfWidth), (float)(1.0 / halfHeight), (float)(1.0 / width), (float)(1.0 / height));
    rd->m_FBShader->SetTechnique(ShaderTechnique::fb_ssr_hiz_resolve);
    rd->DrawFullscreenTexturedQuad(rd->m_FBShader);

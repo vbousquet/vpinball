@@ -26,11 +26,15 @@ SAMPLER2DSTEREO(tex_ssr_accum,   14); // Half resolution accumulated reflection
 SAMPLER2DSTEREO(tex_ssr_hiz,     12); // HiZ pyramid (only referenced by the unused marcher in the shared header)
 SAMPLER2DSTEREO(tex_ssr_color,   13); // Roughness prefiltered lit scene color pyramid
 SAMPLER2D(tex_ssr_ppr,           15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
-SAMPLER2DSTEREO(tex_ssr_probe,     10); // Playfield reflection probe mip chain (primary content of the playfield plane reflections)
+SAMPLER2DSTEREO(tex_ssr_probe,     10); // Reflection probe mip chains (primary content of their projection plane reflections)
+SAMPLER2DSTEREO(tex_ssr_probe1,    2);
+SAMPLER2DSTEREO(tex_ssr_probe2,    3);
+SAMPLER2DSTEREO(tex_ssr_probe3,    5);
 
 uniform vec4 u_ssrHizParams; // w = HiZ mip count - 1
 uniform vec4 u_ssrHizScreen; // xy = full resolution size, zw = half resolution size
-uniform vec4 u_ssrProbeParams; // y = reflection sources debug visualization flag
+uniform vec4 u_ssrProbeParams; // x = active probe count, y = reflection sources debug visualization flag
+uniform vec4 u_ssrProbePlanes[4]; // world space reflection plane of the probes (xyz = normal, w = plane offset: dot(n, x) + w = 0)
 uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
 #ifdef STEREO
    uniform mat4 u_pprMatViewInv[2];
@@ -102,19 +106,40 @@ void main()
    // visualization flowing through the accumulated chain instead
    const int pprPlane = (u_ssrProbeParams.y < 0.5) ? pprReflectorPlane(mul(mPprViewInv, vec4(posV, 1.0)).xyz, mul(mPprViewInv, vec4(N, 0.0)).xyz) : -1;
 
-   // Exact planar reflections of the playfield probe: receivers on the playfield plane are mirrored by the
-   // probe render (the mirrored camera shares the receiver view projection, so the reflected content projects
-   // to the receiver's own screen position), covering off screen content the pixel-projected tables can not.
-   // The probe is the primary provider of its plane: it is gathered here exactly, at full resolution, the
-   // pixel-projected entries of the plane applying only when no probe covers it
-   if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+   // Exact planar reflections of the reflection probes: receivers on the projection plane of a probe are
+   // mirrored by its render (the mirrored camera shares the receiver view projection, so the reflected content
+   // projects to the receiver's own screen position), covering off screen content the pixel-projected tables
+   // can not. The probes are the primary providers of their planes: they are gathered here exactly, at full
+   // resolution, the pixel-projected entries of a plane applying only when no probe covers it
+   const vec3 probePosW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
+   const vec3 probeNormalW = mul(mPprViewInv, vec4(N, 0.0)).xyz;
+   const int nProbes = int(u_ssrProbeParams.x + 0.5);
+   int probeIdx = -1;
+   UNROLL for (int probeI = 0; probeI < 4; probeI++)
+   {
+      if ((probeI < nProbes) && (probeIdx < 0))
+      {
+         const vec4 pl = u_ssrProbePlanes[probeI];
+         if ((dot(pl.xyz, probeNormalW) > 0.9) && (abs(dot(pl.xyz, probePosW) + pl.w) < u_pprParams.z))
+            probeIdx = probeI;
+      }
+   }
+   if (probeIdx >= 0)
    {
       const float clampedRoughness = max(roughness, 0.12);
       const float aperture = 2.0 * clampedRoughness * clampedRoughness;
       const float projScale = 0.5 * u_ssrHizScreen.y * mProj[1][1];
       const float footprint = max(aperture * projScale, 1.0);
       const float probeLod = clamp(log2(footprint), 0.0, u_ssrHizParams.w);
-      const vec3 probeRad = texStereoLod(tex_ssr_probe, u, probeLod).rgb;
+      vec3 probeRad;
+      if (probeIdx == 0)
+         probeRad = texStereoLod(tex_ssr_probe, u, probeLod).rgb;
+      else if (probeIdx == 1)
+         probeRad = texStereoLod(tex_ssr_probe1, u, probeLod).rgb;
+      else if (probeIdx == 2)
+         probeRad = texStereoLod(tex_ssr_probe2, u, probeLod).rgb;
+      else
+         probeRad = texStereoLod(tex_ssr_probe3, u, probeLod).rgb;
       gl_FragColor = vec4(color0 + strength * fresnelW * probeRad, 1.0);
       return;
    }

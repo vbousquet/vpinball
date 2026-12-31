@@ -296,13 +296,14 @@ private:
    bgfx::TextureHandle m_pprPayloadTex[2] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
    std::shared_ptr<Sampler> m_pprPayloadSampler; // Non owning sampler wrapper around the dilated payload table
 
-   // Mip chain of the playfield reflection probe, the fallback content of reflection rays whose correct
-   // content is off screen or occluded (sized after the probe texture, which may be roughness downscaled)
-   bgfx::TextureHandle m_ssrProbeTex = BGFX_INVALID_HANDLE;
-   std::shared_ptr<Sampler> m_ssrProbeSampler; // Non owning sampler wrapper around m_ssrProbeTex
-   int m_ssrProbeChainWidth = 0;
-   int m_ssrProbeChainHeight = 0;
-   int m_ssrProbeChainLayers = 0;
+   // Mip chains of the planar reflection probes providing the reflection content of the receivers on
+   // their projection plane (sized after the probe textures, which may be roughness downscaled)
+   static constexpr int MAX_SSR_PROBES = 4;
+   bgfx::TextureHandle m_ssrProbeTex[4] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+   std::shared_ptr<Sampler> m_ssrProbeSampler[4]; // Non owning sampler wrappers around m_ssrProbeTex
+   int m_ssrProbeChainWidth[4] = {};
+   int m_ssrProbeChainHeight[4] = {};
+   int m_ssrProbeChainLayers[4] = {};
 #endif
    RenderTarget* ApplyBallMotionBlur(RenderTarget* beforeTonemapRT, RenderTarget* afterTonemapRT);
    RenderTarget* ApplyPostProcessedAntialiasing(RenderTarget* renderedRT, RenderTarget* outputBackBuffer);

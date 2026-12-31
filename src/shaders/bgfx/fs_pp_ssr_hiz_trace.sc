@@ -33,7 +33,8 @@ SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (pr
 SAMPLER2D(tex_env,                  1); // Environment map mip chain (final fallback of the reflection rays)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 
-uniform vec4 u_ssrProbeParams; // x = probe valid flag (rendered and chained this frame), z = environment fallback toggle
+uniform vec4 u_ssrProbeParams; // x = active probe count, z = environment fallback toggle
+uniform vec4 u_ssrProbePlanes[4]; // world space reflection plane of the probes (xyz = normal, w = plane offset: dot(n, x) + w = 0)
 uniform vec4 fenvEmissionScale_TexWidth; // x = environment emission scale, y = environment map height
 uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
 #ifdef STEREO
@@ -146,10 +147,22 @@ void main()
    const vec3 normalW = mul(mPprViewInv, vec4(N, 0.0)).xyz; // Rotation only (rigid transform)
    {
       pprPlane = pprReflectorPlane(posW, normalW);
-      // Receivers of the playfield plane covered by the reflection probe leave the chain empty handed like
-      // the pixel-projected ones: the probe is the primary provider of its plane, gathered exactly in the
+      // Receivers on the projection plane of a reflection probe leave the chain empty handed like the
+      // pixel-projected ones: the probe is the primary provider of its plane, gathered exactly in the
       // resolve pass (its mirrored render shares the receiver view projection and covers off screen content)
-      if ((pprPlane == 0) && (u_ssrProbeParams.x > 0.5))
+      const int nProbes = int(u_ssrProbeParams.x + 0.5);
+      const float probeDistTol = u_pprParams.z;
+      bool onProbePlane = false;
+      UNROLL for (int probeI = 0; probeI < 4; probeI++)
+      {
+         if (probeI < nProbes)
+         {
+            const vec4 pl = u_ssrProbePlanes[probeI];
+            if ((dot(pl.xyz, normalW) > 0.9) && (abs(dot(pl.xyz, posW) + pl.w) < probeDistTol))
+               onProbePlane = true;
+         }
+      }
+      if (onProbePlane)
       {
          gl_FragColor = u_ssrProbeParams.y > 0.5 ? vec4(0.0, 1.0, 1.0, 1.0) : vec4(0.0, 0.0, 0.0, 0.0);
          return;
