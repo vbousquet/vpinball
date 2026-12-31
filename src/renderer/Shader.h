@@ -153,6 +153,8 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(pbr_notex_bake),
    SHADER_TECHNIQUE(pbr_t),
    SHADER_TECHNIQUE(pbr_t_notex),
+   SHADER_TECHNIQUE(pbr_t_bake),
+   SHADER_TECHNIQUE(pbr_t_notex_bake),
    // Lottes-CRT
    SHADER_TECHNIQUE(display_CRT_world),
    // Same as above but built with the Nuance-CRT filter, the renderer picking between them per display (see Renderer::SetupCRTRender)

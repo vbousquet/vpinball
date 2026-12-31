@@ -147,6 +147,8 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(pbr_notex_bake),
    SHADER_TECHNIQUE(pbr_t),
    SHADER_TECHNIQUE(pbr_t_notex),
+   SHADER_TECHNIQUE(pbr_t_bake),
+   SHADER_TECHNIQUE(pbr_t_notex_bake),
    SHADER_TECHNIQUE(display_CRT_world),
    SHADER_TECHNIQUE(display_CRTnuance_world),
    // Lottes-CRT
@@ -906,8 +908,8 @@ void Shader::SetTechniqueMaterial(
       tech = ShaderTechnique::basic_with_texture_at_bake;
 
    // PBR materials are routed to their dedicated variants (basic techniques only; unsupported parts keep legacy shading).
-   // Bake-aware meshes keep their bake technique through the routing: opaque parts use the bake variants sampling
-   // the bake atlas, while transparent parts fall back to the plain variants (transparent receivers are not baked).
+   // Bake-aware meshes keep their bake technique through the routing, sampling the bake atlas, in the opaque
+   // or premultiplied-transparent form matching the part.
    if (pbrMaps != nullptr && mat.m_type == Material::MaterialType::PBR && m_renderDevice->m_pbrActive
       && (tech == ShaderTechnique::basic_with_texture || tech == ShaderTechnique::basic_with_texture_at || tech == ShaderTechnique::basic_without_texture
          || tech == ShaderTechnique::basic_with_texture_bake || tech == ShaderTechnique::basic_with_texture_at_bake || tech == ShaderTechnique::basic_without_texture_bake))
@@ -925,7 +927,9 @@ void Shader::SetTechniqueMaterial(
       SetVector(ShaderUniform::pbrMapFlags, pbrMaps->ormMap != nullptr ? 1.f : 0.f, pbrMaps->emissionMap != nullptr ? 1.f : 0.f, saturate(mat.m_fWrapLighting), 0.f);
       if (pbrMaps->transparent)
       {
-         tech = textured ? ShaderTechnique::pbr_t : ShaderTechnique::pbr_t_notex;
+         // Transparent receivers are baked like any other part (transparency only means no depth
+         // writes): keep the bake variants, in their premultiplied transparent form.
+         tech = bake ? (textured ? ShaderTechnique::pbr_t_bake : ShaderTechnique::pbr_t_notex_bake) : (textured ? ShaderTechnique::pbr_t : ShaderTechnique::pbr_t_notex);
          m_pbrPremultiply = true;
          // The caller may have already enabled blending (SetMaterial before SetTechniqueMaterial call order)
          if (m_renderDevice->GetActiveRenderState().GetRenderState(RenderState::ALPHABLENDENABLE) == RenderState::RS_TRUE)
@@ -1479,6 +1483,8 @@ void Shader::loadProgram(const bgfx::EmbeddedShader* embeddedShaders, ShaderTech
          { ShaderTechnique::pbr_notex_bake, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_t, { ShaderUniform::tex_pbr_lights } },
          { ShaderTechnique::pbr_t_notex, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_t_bake, { ShaderUniform::tex_pbr_lights } },
+         { ShaderTechnique::pbr_t_notex_bake, { ShaderUniform::tex_pbr_lights } },
       };
       for (const auto& [tech, extra] : d3dSamplerExtras)
          if (tech == technique)
@@ -1530,6 +1536,7 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_noat), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_notex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr_bake), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_noat),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_notex),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_notex),
       // Bake data and inspection shaders
       BGFX_EMBEDDED_SHADER_ST(vs_bake), BGFX_EMBEDDED_SHADER_ST(fs_bake_uv), BGFX_EMBEDDED_SHADER_ST(fs_bake_ao), BGFX_EMBEDDED_SHADER_ST(fs_bake_bent_normal),
       BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_light), BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_slots),
@@ -1613,6 +1620,8 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::pbr_notex_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_notex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_tex_noclip));
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_noclip), STEREO(fs_pbr_t_notex_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_t_tex_noclip));
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex_bake, STEREO(vs_pbr_bake_noclip), STEREO(fs_pbr_bake_t_notex_noclip));
       // Bake data/inspection (not available in clipping-plane reflection passes)
       loadProgram(embeddedShaders, ShaderTechnique::bake_uv, STEREO(vs_bake), STEREO(fs_bake_uv));
       loadProgram(embeddedShaders, ShaderTechnique::bake_ao, STEREO(vs_bake), STEREO(fs_bake_ao));
@@ -1648,6 +1657,8 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::pbr_notex_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_notex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_tex_clip), true);
       loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex, STEREO(vs_pbr_clip), STEREO(fs_pbr_t_notex_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_t_tex_clip), true);
+      loadProgram(embeddedShaders, ShaderTechnique::pbr_t_notex_bake, STEREO(vs_pbr_bake_clip), STEREO(fs_pbr_bake_t_notex_clip), true);
       // VR masking
       if (m_isStereo)
          loadProgram(embeddedShaders, ShaderTechnique::vr_mask, "vs_vr_mask", "fs_unshaded_notex_noclip");
