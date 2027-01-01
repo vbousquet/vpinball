@@ -217,6 +217,13 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    const float a2 = a * a;
    const float NdotV = saturate(dot(wN, wV));
    const float f90 = saturate(dot(F0, vec3_splat(16.5)));
+   // Direct multiscattering compensation (Kulla-Conty/Turquin view-independent renormalization): the
+   // single-scatter GGX lobe only returns Ess of the incoming energy, the rest is multiple microfacet
+   // bouncing that the BRDF must hand back to stay energy conserving, coherently with the IBL path.
+   // At F0 = 1 the compensation renormalizes the lobe to its full directional albedo; dielectrics are unaffected.
+   const vec2 dfgV = texture2DLod(tex_pbr_dfg, vec2(NdotV, roughness), 0.0).xy;
+   const float EssV = max(dfgV.x + dfgV.y, 1e-4);
+   const vec3 msComp = vec3_splat(1.0) + F0 * vec3_splat(1.0 / EssV - 1.0);
    vec3 acc = vec3_splat(0.0);
    for (int i = 0; i < count; i++)
    {
@@ -286,7 +293,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       // A partly visible emitter must not be culled merely because its center sits below the geometric horizon.
       const float gNdotLSpecRaw = dot(wNg, lSpec);
       const float gFadeSpec = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLSpecRaw * 20.0);
-      const vec3 spec = gFadeSpec * D * F * G * light * NdotLSpec * step(0.0, NdotLSpecRaw);
+      const vec3 spec = msComp * gFadeSpec * D * F * G * light * NdotLSpec * step(0.0, NdotLSpecRaw);
       // Thin surface translucency: the transmitted fraction of the light arriving on the far side leaves this side
       // diffusely, filtered by the surface colour (printed ink: dark ink passes little, white flood glows). Light ink
       // scatters wider through a wrapped lobe. Clear plastics additionally show a view-dependent transmission cone
