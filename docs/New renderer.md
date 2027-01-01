@@ -1,6 +1,6 @@
 # New renderer
 
-**Status:** step 4 implemented on the `new-renderer` branch.
+**Status:** step 4 implemented on the `new-renderer` branch; steps 5+ planned in the roadmap below.
 **Started:** 2026-12-22.
 
 ## Purpose
@@ -221,6 +221,185 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - Cross-backend compute-shader generation for the bake group succeeds for Metal, ESSL, and WGSL in addition to the Windows DXBC/DXIL/GLSL/SPIR-V variants built by the MSVC project.
 - `bash .devin/scripts/dev.sh check`: all changed `.cpp`/`.h` files are clang-format clean, use CRLF endings, and respect the UI include boundary.
 
+## Roadmap — Godot audit evolution plan
+
+This roadmap derives from the January 2027 audit of this renderer against the Godot 4.5 Forward+ clustered PBR shading. The audit concluded that the core metallic/roughness GGX baseline converges with Godot, that the pinball-specific lighting architecture (spherical bulbs, spectral baked visibility, analytic ball shadows, table-space clustering, split-sum-owned Hi-Z reflections, hybrid specular AA) is a strength to preserve, and that the principal gaps are, in priority order: environment prefilter physical consistency, BRDF energy/visibility coupling, texture color-space interoperability, material coverage (clearcoat, ball), dynamic shadow generality, and diffuse indirect transport. The steps below are ordered so that validation infrastructure lands before any shading change, and each shading change is verified against the harness of step 5.
+
+## Step 5 — PBR conformance validation harness (planned)
+
+### Scope
+
+Build the reference-validation infrastructure that all later shading steps are verified against:
+
+- A conformance test table asset: roughness/metallic sphere matrix under controlled lighting, plus thin plastic transmission cases and finite-bulb radius/penumbra cases.
+- Test-side shading isolation controls: direct-only, IBL-only, specular-only, diffuse-only evaluation modes, so each term can be validated independently of the others.
+- White-furnace validation: a uniform environment must conserve energy (a white dielectric returns the environment unchanged at all roughnesses; metals return it tinted by albedo).
+- An independent CPU reference integrator in the test suite (not shared with the shader implementation) evaluating the same microfacet model by numerical integration, so direct and indirect terms can be compared numerically rather than only visually.
+- Image-comparison metrics reusing the render-doctest capture infrastructure of the bake tests, with quantitative thresholds per scenario.
+
+### Deliberately excluded for this step
+
+- No shading change: the harness characterizes the current implementation first, including known divergences (power-cosine prefilter, occluded-energy kd coupling, white F90).
+- No Godot engine capture automation; the reference is the independent integrator, with Godot/Filament renders used only for visual cross-checking during development.
+
+### Verification
+
+- The harness runs in the non-interactive doctest suite with deterministic seeds.
+- Baseline captures and numerical deviations of the current implementation are recorded in this document as the reference point for steps 6 and 7.
+
+## Step 6 — GGX environment prefiltering (planned)
+
+### Scope
+
+Replace the legacy power-cosine environment convolution with a perceptual-roughness-calibrated GGX prefilter, closing the largest correctness gap identified by the audit:
+
+- Replace the resolution-dependent power-cosine lobe chain in `Renderer::EnvmapPrecalc` with GGX importance sampling of the half-vector distribution, with solid-angle/PDF-aware source mip selection, following the structure of the Godot `cubemap_roughness.glsl` compute kernel while keeping the equirectangular layout.
+- Define and calibrate the perceptual-roughness-to-mip mapping against the generated lobe widths instead of the current linear `roughness * log2(height)` lookup; validate across roughness 0, 0.25, 0.5, 0.75, 1 in controlled HDR environments.
+- Keep the existing cosine-convolved diffuse irradiance path, which is already conceptually correct.
+- Preserve LDR/HDR and sRGB/linear handling of the current pipeline.
+- Move the prefilter to GPU compute only if CPU cost proves problematic in practice; correctness first.
+
+### Deliberately excluded for this step
+
+- Cubemap conversion of the environment pipeline (the equirectangular layout stays unless profiling or quality evidence justifies it).
+- Reflection-vector bending toward the normal with roughness (Godot/UE-style); evaluate separately under the step 5 harness before adopting.
+
+### Verification
+
+- White-furnace conservation at every roughness within a documented tolerance.
+- Numerical comparison of prefiltered radiance against brute-force GGX convolution from the step 5 reference integrator.
+- Visual regression review on converted tables; deviations from step 5 baselines are expected and documented, not treated as failures.
+
+## Step 7 — BRDF energy consistency (planned)
+
+### Scope
+
+Fix the energy/visibility coupling and Fresnel divergences identified by the audit in `fs_pbr.sc`:
+
+- Separate specular energy allocation from occlusion visibility: `kd` derives from the unoccluded directional specular albedo, while AO/specular occlusion only attenuate radiance, ending the current transfer of occluded specular energy into diffuse energy.
+- Adopt the Filament/Godot-style energy-aware colored F90 (`clamp(dot(F0, 16.5), metallic, 1)`) in direct and indirect Fresnel, replacing the implicit white F90.
+- Decide the direct-light multiscattering policy explicitly: evaluate view/roughness compensation against the step 5 reference integrator, then either apply it consistently with IBL or document strict single-scatter direct lighting as deliberate.
+- Evaluate the diffuse model choice (current Lambert + Fresnel coupling vs Burley vs Lambert + multiscatter compensation) on the harness; do not adopt Burley without evidence it improves the pinball material range.
+- Review the specular-AA variance estimators in the same pass: quantization baseline correction for unnormalized normal-map texels at magnification, and a configurable variance cap/scale.
+
+### Deliberately excluded for this step
+
+- New material lobes (clearcoat, anisotropy): step 9.
+- Authoring/color-space changes: step 8.
+
+### Verification
+
+- Step 5 harness numerical comparison before/after, with energy conservation demonstrably not regressed.
+- Documented visual review of metal and rough-plastic response on the conformance table and at least one converted stock table.
+
+## Step 8 — Texture color-space and authoring conformance (planned)
+
+### Scope
+
+Establish and enforce a strict PBR texture contract:
+
+- Document the contract in the user-facing docs: base color sRGB with alpha as opacity/coverage; normal linear tangent-space; ORM linear with R=occlusion, G=roughness, B=metallic; emission color encoding explicitly decided (sRGB-authored for glTF/Godot interoperability vs the current forced-linear binding — the decision must be deliberate, validated visually, and applied consistently to existing converted assets).
+- Decide the status of the ORM alpha transmission mask against glTF semantics: keep as a documented VPX extension, or move transmission to a dedicated channel/texture.
+- Align the conversion tool and the material/part editors with the contract, including UI labels and tooltips.
+- Audit and migrate the stock, test, and documentation table assets affected by the emission color-space decision.
+
+### Deliberately excluded for this step
+
+- glTF import/export tooling itself; this step only makes the semantics glTF-compatible on paper and in the asset pipeline.
+- Material-level texture slots replacing per-part slots; evaluate as a separate authoring ergonomics change if user feedback justifies it.
+
+### Verification
+
+- Round-trip serialization tests unchanged (no new fields expected) plus visual verification of emission before/after migration.
+- Documentation updated; conversion regression tests pass.
+
+## Step 9 — Energy-conserving clearcoat lobe (planned)
+
+### Scope
+
+Add the clearcoat lobe, the highest-value missing material feature for pinball (playfield coating, plastics, ramps, inserts):
+
+- Serialized material fields for clearcoat amount and roughness, with `.vpx`/`.vpz` round-trip coverage per the repository file-format rules.
+- A second isotropic GGX lobe evaluated on the geometric or lightly filtered normal, with configurable or fixed F0 near 0.04.
+- Energy-conserving layering: the base layer is attenuated by the clearcoat directional albedo rather than Godot's known non-conserving addition.
+- Clearcoat IBL through the split-sum path with its own roughness LOD, and consistent occlusion handling.
+- Interaction with the specular-AA system defined in step 7.
+
+### Deliberately excluded for this step
+
+- Anisotropy, sheen, cloth, rim, backlight, and full SSS; see the step 13 outlook.
+
+### Verification
+
+- Harness validation of energy conservation with clearcoat at 0 and 1 across base roughness/metallic.
+- Authoring UI coverage and serialization round-trips in both formats.
+
+## Step 10 — PBR ball shading (planned)
+
+### Scope
+
+Bring the ball into the coherent PBR lighting model:
+
+- A simplified metal/dielectric PBR path for balls sharing the Forward+ light list, environment split-sum, and specular-AA infrastructure.
+- Consistent interaction with the Hi-Z reflection chain (the ball as a reflection receiver where feasible) and preservation of its existing role as an occluder.
+- Authoring: ball texture/color mapping onto metallic/roughness parameters, with a compatibility default reproducing the legacy look.
+
+### Deliberately excluded for this step
+
+- Anisotropic ball finishes; physically correct sphere reflection distortion beyond what the shared reflection chain provides.
+
+### Verification
+
+- Harness visual comparison plus interactive review; no regression in existing ball shadow/occlusion analytics.
+
+## Step 11 — Hybrid dynamic shadowing and light budget diagnostics (planned)
+
+### Scope
+
+Complement — not replace — the baked static visibility with dynamic occluder coverage, and make budget truncation visible:
+
+- Dynamic shadowing for moving occluders not representable analytically (animated primitives, drop targets, mechanisms): small-scale shadow maps, analytic shape occluders, or GPU ray visibility against a dynamic BVH, chosen after prototyping; layered multiplicatively over the baked static visibility.
+- Light budget diagnostics: editor warnings and per-cell overflow visualization when the 256-light/16-per-cell Forward+ budgets or the four-slot bake budget truncate contributions, with contribution-based deterministic ranking instead of insertion order.
+- Persistent bake caching across sessions, keyed on the static scene hash, if startup bake time justifies it.
+
+### Deliberately excluded for this step
+
+- General-purpose shadow mapping of the whole scene; the bake remains the primary static-visibility system.
+
+### Verification
+
+- Render tests with moving occluders crossing baked light paths; diagnostics coverage in the inspection UI; startup time measurements with and without cache.
+
+## Step 12 — Diffuse indirect transport probes (planned)
+
+### Scope
+
+Add colored diffuse bounce, the largest remaining lighting gap:
+
+- A low-resolution irradiance probe grid in the playfield/cabinet volume, baked through the existing BVH/spectral-transmission infrastructure.
+- Spherical-harmonics or small octahedral irradiance probe storage; bent-normal/AO-aware reconstruction at shading time.
+- Runtime modulation by lamp state where the transport is lamp-driven, or static transport as a first iteration.
+- Authoring and inspection overlays consistent with the existing bake inspection UI.
+
+### Deliberately excluded for this step
+
+- Full SDFGI-style dynamic GI, glossy indirect transport beyond the existing reflection chain, and multi-bounce iterative convergence beyond one or two documented bounces.
+
+### Verification
+
+- Scene-level comparison captures with colored inserts illuminating nearby surfaces; energy sanity checks under the harness; bake time and memory measurements.
+
+## Step 13 — Later evolutions (outlook, not committed)
+
+Items validated as valuable but deferred behind the steps above, to be re-prioritized after step 12:
+
+- Authored mesh tangents and anisotropic GGX for brushed-metal guides and rails (requires mesh-format and import/export work; the derivative TBN stays as the fallback).
+- Thin-surface transmission formalization: thickness map, Beer-Lambert absorption, separation of coverage/transparency/opacity semantics.
+- Performance modernization: GPU environment prefiltering, GPU light-grid construction, compressed light records, subgroup/wave clustering optimizations where BGFX backends permit.
+- Extended light types (cone/spot emission for flashers, directional light for test scenes), added only when pinball authoring demand is demonstrated, keeping finite emitter radius as a first-class property.
+- Extended specular-AA models (LEAN/CLEAN) if minified normal-map artifacts persist after step 7.
+
+
 ## Progress log
 
 - 2026-12-22: renderer specification documents archived; `new-renderer` worktree created from `master`; implementation started.
@@ -234,3 +413,4 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 - 2026-12-26: step 4 direct-light baking ported to BGFX GPU compute: shared GPU BVH/transmission kernels, spectral occluder textures, exact light-selection/budget rules, row-chunked direct dispatches, readback/postprocess integration, CPU fallback coherence, render diagnostics, and cross-backend shader compilation were added.
 - 2026-12-27: initial play-session bakes moved into the final PREPARING startup step after script initialization/session suspension, with loading-frame pumping for GPU progress, startup progress feedback, a render-stall fallback, and end-to-end regression coverage that the bake is already complete when gameplay frames begin.
 - 2026-12-28: Forward+ PBR light packing extended to carry authored emitter radius, and direct specular changed to representative-point spherical-area evaluation with energy normalization and partial-emitter horizon handling.
+- 2027-01-01: PBR renderer audited against Godot 4.5 Forward+ shading; evolution roadmap (steps 5-13) added from the audit findings.
