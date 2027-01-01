@@ -48,6 +48,11 @@ SAMPLER2D      (tex_env, 1);            // envmap
 SAMPLER2D      (tex_diffuse_env, 2);    // envmap radiance
 SAMPLER2D      (tex_ball_decal, 3);     // ball decal
 SAMPLER2DSTEREO(tex_ball_playfield, 4); // playfield probe, mixed with based texture
+SAMPLER2D      (tex_pbr_dfg, 11);    // GGX split-sum DFG LUT
+SAMPLER2D      (tex_pbr_lights, 12); // packed Forward+ light records + cluster grid + index list (RGBA32F, texel fetch)
+
+uniform vec4 pbrLightGrid;  // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
+uniform vec4 pbrLightGrid2; // x: cell count y, y: light count (0: legacy lighting path)
 
 uniform vec4 u_basic_shade_mode;
 #define doMetal             (u_basic_shade_mode.x)
@@ -151,6 +156,93 @@ vec3 ballLightLoop(const vec3 pos, vec3 N, vec3 V, vec3 diffuse, vec3 glossy, co
       color += specular; //!! blend? //!! Fresnel with 1st layer?
 
    return color;
+}
+
+// PBR shading (step 10 of the renderer evolution plan): the ball joins the coherent lighting model of the
+// scene parts. A pinball is polished chrome steel: metallic, its color tinting the reflection (matching the
+// legacy reflection multiplied by the ball color), at a fixed compatibility roughness reproducing the legacy
+// Blinn-Phong power of 512. Lighting shares the Forward+ clustered light grid, the GGX evaluation with the
+// emitter-radius representative point of the scene parts, and the split-sum multiscatter composition weighting
+// the reflection radiance. The legacy light array path below is the fallback when the PBR pipeline is off.
+#define BALL_ROUGHNESS 0.25
+#define BALL_METALLIC 1.0
+
+vec4 ball_light_texel(const int idx)
+{
+   return texelFetch(tex_pbr_lights, ivec2(idx & 255, idx >> 8), 0);
+}
+
+// Forward+ clustered direct lighting, simplified from fs_pbr for the ball: no baked visibility (balls are
+// dynamic, they are not in the light bake), no transmission, no clearcoat. World-space evaluation, the light
+// grid being built over the table XY plane (2D culling only: the attenuation stays 3D, so balls raised on
+// ramps are still lit correctly).
+vec3 ball_pbr_direct(const vec3 wPos, const vec3 wN, const vec3 wV, const vec3 diffuse, const vec3 F0, const float roughness, out vec3 specOut)
+{
+   specOut = vec3_splat(0.0);
+   vec3 acc = vec3_splat(0.0);
+   const vec2 cellf = clamp((wPos.xy - pbrLightGrid.xy) * pbrLightGrid.z, vec2_splat(0.0),
+      vec2(pbrLightGrid.w - 1.0, pbrLightGrid2.x - 1.0));
+   const vec4 cell = ball_light_texel(768 + int(cellf.y) * int(pbrLightGrid.w) + int(cellf.x));
+   const int start = int(cell.x);
+   const int count = min(int(cell.y), 16);
+   const float a = roughness * roughness;
+   const float a2 = a * a;
+   const float NdotV = saturate(dot(wN, wV));
+   const float f90 = saturate(dot(F0, vec3_splat(16.5)));
+   // Direct multiscattering compensation, coherent with the scene parts (see fs_pbr)
+   const vec2 dfgV = texture2DLod(tex_pbr_dfg, vec2(NdotV, roughness), 0.0).xy;
+   const float EssV = max(dfgV.x + dfgV.y, 1e-4);
+   const vec3 msComp = vec3_splat(1.0) + F0 * vec3_splat(1.0 / EssV - 1.0);
+   for (int i = 0; i < count; i++)
+   {
+      const int li = int(ball_light_texel(1792 + start + i).x);
+      const vec4 lPos = ball_light_texel(li * 3);
+      const vec4 lRad = ball_light_texel(li * 3 + 1);
+      const vec4 lShape = ball_light_texel(li * 3 + 2);
+      const vec3 dl = lPos.xyz - wPos;
+      const float dist2 = dot(dl, dl);
+      // Windowed inverse square attenuation, smooth cutoff at the light range
+      const float rangeRatio = dist2 / (lPos.w * lPos.w);
+      const float x = saturate(1.0 - rangeRatio * rangeRatio);
+      if (x <= 0.0)
+         continue;
+      const vec3 l = dl * inversesqrt(dist2);
+      const float NdotLraw = dot(wN, l);
+      const float NdotL = saturate(NdotLraw);
+      // Karis' representative point on the spherical emitter, preserving the authored emitter size
+      const vec3 R = reflect(-wV, wN);
+      const vec3 centerToRay = dot(dl, R) * R - dl;
+      const float closestScale = saturate(lShape.x / max(length(centerToRay), 1e-5));
+      const vec3 closestPoint = dl + centerToRay * closestScale;
+      const float distSpec2 = max(dot(closestPoint, closestPoint), 1e-8);
+      const vec3 lSpec = closestPoint * inversesqrt(distSpec2);
+      const float NdotLSpecRaw = dot(wN, lSpec);
+      const float NdotLSpec = saturate(NdotLSpecRaw);
+      // A finite emitter can contribute specularly even when its center is below the shading horizon
+      if (NdotLraw <= 0.0 && NdotLSpecRaw <= 0.0)
+         continue;
+      const vec3 h = normalize(lSpec + wV);
+      const float NdotH = saturate(dot(wN, h));
+      const float VdotH = saturate(dot(wV, h));
+      // GGX D + Schlick F + height-correlated Smith visibility, spherical-area energy normalization
+      const float sinAlpha = saturate(lShape.x * inversesqrt(distSpec2) * (1.0 - a));
+      const float widenedA2 = a2 + 0.25 * sinAlpha * (3.0 * a + sinAlpha) / (VdotH + 0.001);
+      const float sphereEnergy = a2 / max(widenedA2, 1e-6);
+      const float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+      const float D = sphereEnergy * a2 / (PI * denom * denom);
+      const vec3 F = F0 + (vec3_splat(f90) - F0) * pow(1.0 - VdotH, 5.0);
+      const float gv = NdotLSpec * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
+      const float gl = NdotV * sqrt(NdotLSpec * NdotLSpec * (1.0 - a2) + a2);
+      const float G = 0.5 / max(gv + gl, 1e-6);
+      const vec3 light = lRad.rgb * (x * x / dist2);
+      specOut += msComp * D * F * G * light * NdotLSpec * step(0.0, NdotLSpecRaw);
+      // Diffuse from the emitter center (zero for the chrome compatibility mapping, kept for generality)
+      const vec3 hDiffuse = normalize(l + wV);
+      const float VdotHDiffuse = saturate(dot(wV, hDiffuse));
+      const vec3 FDiffuse = F0 + (vec3_splat(f90) - F0) * pow(1.0 - VdotHDiffuse, 5.0);
+      acc += diffuse * ((vec3_splat(1.0) - FDiffuse) * NdotL * (1.0 / PI)) * light;
+   }
+   return acc;
 }
 
 vec3 BallReflectionDerivative(const vec3 rayOriginObjDer, const vec3 rayDirObjDer, const vec3 rayOriginViewDer, const vec3 rayDirViewDer,
@@ -360,22 +452,63 @@ void main()
     // We can face infinite reflections (ball->playfield->ball->playfield->...) which would overflow, or very bright dots that would cause lighting artefacts, so we saturate to an arbitrary value
     ballImageColor = min(ballImageColor, vec3(15., 15., 15.));
 
-    vec3 diffuse = cBase_Alpha.rgb*0.075;
-    #ifndef DECAL
-        diffuse *= decalColor; // scratches make the material more rough
-    #endif
+    BRANCH if (pbrLightGrid2.y > 0.0)
+    {
+       // Coherent PBR shading: chrome steel, the ball color tinting the reflection (the compatibility mapping
+       // of the legacy reflection multiplied by the ball color). Scratches in the decal alpha widen the lobe
+       // instead of the legacy flat reflection reduction.
+       float roughness = BALL_ROUGHNESS;
+       #ifndef DECAL
+          const float scratch = 1.0 - (decalColor.x + decalColor.y + decalColor.z) * (1.0 / 3.0);
+          roughness = clamp(roughness + 0.5 * scratch, 0.045, 1.0);
+       #endif
+       const vec3 baseColor = cBase_Alpha.rgb;
+       const vec3 F0 = mix(vec3_splat(0.04), baseColor, vec3_splat(BALL_METALLIC));
+       const vec3 diffuseColor = baseColor * (1.0 - BALL_METALLIC);
 
-    const vec3 glossy = max(diffuse*2.0, vec3(0.1,0.1,0.1)); //!! meh
+       // World-space evaluation, the light grid and the environment being world space (orthonormal inverse transforms)
+       const vec3 hit_world = mul(mWorldViewInverse, vec4(hit_view, 1.0)).xyz;
+       const vec3 wN = mul(vec4(N, 0.0), mView).xyz;
+       const vec3 wV = normalize(mul(vec4(V, 0.0), mView).xyz);
 
-    vec3 specular = ballImageColor * cBase_Alpha.rgb; //!! meh, too, as only added in ballLightLoop anyhow
-    #ifndef DECAL
-       specular *= vec3(1.,1.,1.)-decalColor; // see above
-    #endif
+       // Indirect: the reflection radiance (authored reflection map blended with the playfield probe, the ball's
+       // reflection receiver role) weighted by the split-sum directional albedo with the multiscatter composition,
+       // replacing the legacy flat multiply by the ball color (no view dependence, no energy normalization)
+       const float NdotV = saturate(dot(wN, wV));
+       const vec2 dfg = texture2DLod(tex_pbr_dfg, vec2(NdotV, roughness), 0.0).xy;
+       const float f90 = saturate(dot(F0, vec3_splat(16.5)));
+       const vec3 Fss = F0 * dfg.x + vec3_splat(f90) * dfg.y;
+       const float Ess = dfg.x + dfg.y;
+       const float Ems = 1.0 - Ess;
+       const vec3 Favg = F0 + (vec3_splat(f90) - F0) * (1.0 / 21.0);
+       const vec3 Fms = Ems * Fss * Favg / (vec3_splat(1.0) - Ems * Favg);
 
-    #ifdef STEREO
-       gl_FragColor.rgb = ballLightLoop(hit_view, N, V, diffuse, glossy, specular, 1.0, false, playfield_normal, probeValid ? invTableRes_reflection.z : 0.0, v_eye);
-    #else
-       gl_FragColor.rgb = ballLightLoop(hit_view, N, V, diffuse, glossy, specular, 1.0, false, playfield_normal, probeValid ? invTableRes_reflection.z : 0.0);
-    #endif
+       vec3 specDirect;
+       vec3 color = ball_pbr_direct(hit_world, wN, wV, diffuseColor, F0, roughness, specDirect);
+       color += specDirect;
+       color += ballImageColor * (Fss + Fms);
+       gl_FragColor.rgb = color;
+    }
+    else
+    {
+       // Legacy lighting path (PBR pipeline disabled)
+       vec3 diffuse = cBase_Alpha.rgb*0.075;
+       #ifndef DECAL
+           diffuse *= decalColor; // scratches make the material more rough
+       #endif
+
+       const vec3 glossy = max(diffuse*2.0, vec3(0.1,0.1,0.1)); //!! meh
+
+       vec3 specular = ballImageColor * cBase_Alpha.rgb; //!! meh, too, as only added in ballLightLoop anyhow
+       #ifndef DECAL
+          specular *= vec3(1.,1.,1.)-decalColor; // see above
+       #endif
+
+       #ifdef STEREO
+          gl_FragColor.rgb = ballLightLoop(hit_view, N, V, diffuse, glossy, specular, 1.0, false, playfield_normal, probeValid ? invTableRes_reflection.z : 0.0, v_eye);
+       #else
+          gl_FragColor.rgb = ballLightLoop(hit_view, N, V, diffuse, glossy, specular, 1.0, false, playfield_normal, probeValid ? invTableRes_reflection.z : 0.0);
+       #endif
+    }
     gl_FragColor.a = cBase_Alpha.a * coverage;
 }

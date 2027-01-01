@@ -239,6 +239,7 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
    {
       m_renderDevice->m_pbrDFG = std::make_shared<Sampler>(m_renderDevice, "PBR DFG LUT"s, BuildPBRDFGLUT(), true);
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_dfg, m_renderDevice->m_pbrDFG);
+      m_renderDevice->m_ballShader->SetTexture(ShaderUniform::tex_pbr_dfg, m_renderDevice->m_pbrDFG);
       // Forward+ clustered light list: CPU-built each frame, packed into an updatable RGBA32F texture
       m_renderDevice->m_pbrLightListTex = bgfx::createTexture2D(256, 64, false, 1, bgfx::TextureFormat::RGBA32F, BGFX_TEXTURE_NONE);
       bgfx::setName(m_renderDevice->m_pbrLightListTex, "PBR Light List");
@@ -247,6 +248,9 @@ Renderer::Renderer(PinTable* const table, VPX::Window* wnd, VideoSyncMode& syncM
       m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_lights, m_renderDevice->m_pbrLightList);
       m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, 0.f, 0.f, 0.f, 1.f);
       m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, 1.f, 0.f, 0.f, 0.f);
+      m_renderDevice->m_ballShader->SetTexture(ShaderUniform::tex_pbr_lights, m_renderDevice->m_pbrLightList);
+      m_renderDevice->m_ballShader->SetVector(ShaderUniform::pbrLightGrid, 0.f, 0.f, 0.f, 1.f);
+      m_renderDevice->m_ballShader->SetVector(ShaderUniform::pbrLightGrid2, 1.f, 0.f, 0.f, 0.f);
    }
 #endif
 
@@ -1931,6 +1935,8 @@ void Renderer::BuildPBRLightList()
 
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid, m_table->m_left, m_table->m_top, 1.f / cellSize, (float)cellsX);
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::pbrLightGrid2, (float)cellsY, (float)lightCount, 0.f, 0.f);
+   m_renderDevice->m_ballShader->SetVector(ShaderUniform::pbrLightGrid, m_table->m_left, m_table->m_top, 1.f / cellSize, (float)cellsX);
+   m_renderDevice->m_ballShader->SetVector(ShaderUniform::pbrLightGrid2, (float)cellsY, (float)lightCount, 0.f, 0.f);
    m_renderDevice->AddBeginOfFrameCmd([rd = m_renderDevice, data = std::move(texData)]()
       { bgfx::updateTexture2D(rd->m_pbrLightListTex, 0, 0, 0, 0, 256, 64, bgfx::copy(data.data(), static_cast<uint32_t>(data.size() * sizeof(float)))); });
 }
