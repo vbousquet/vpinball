@@ -125,6 +125,9 @@
     <ClCompile Include="../../tests/misc/test-material.cpp">
       <Filter>misc</Filter>
     </ClCompile>
+    <ClCompile Include="../../tests/misc/test-pbr-reference.cpp">
+      <Filter>misc</Filter>
+    </ClCompile>
     <ClCompile Include="../../tests/misc/test-pinbinary.cpp">
       <Filter>misc</Filter>
     </ClCompile>
