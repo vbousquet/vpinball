@@ -49,7 +49,7 @@ extern marker_series series;
 
 #if defined(ENABLE_BGFX)
 // Builds the GGX split-sum DFG LUT (Karis' environment BRDF approximation): x = NoV, y = roughness, stores (scale, bias)
-static std::shared_ptr<BaseTexture> BuildPBRDFGLUT()
+std::shared_ptr<BaseTexture> Renderer::BuildPBRDFGLUT()
 {
    constexpr unsigned int size = 64;
    constexpr unsigned int sampleCount = 256;
@@ -88,7 +88,7 @@ static std::shared_ptr<BaseTexture> BuildPBRDFGLUT()
             // Smith visibility (Schlick-GGX, k = a/2) * VoH / (NoH * NoV)
             const float k = a * 0.5f;
             const float vis = (NoL * NoV) / ((NoL * (1.f - k) + k) * (NoV * (1.f - k) + k));
-            const float Gvis = vis * VoH / NoH;
+            const float Gvis = vis * VoH / (max(NoH, 1e-4f) * NoV);
             const float Fc = powf(1.f - VoH, 5.f);
             scale += (1.f - Fc) * Gvis;
             bias += Fc * Gvis;

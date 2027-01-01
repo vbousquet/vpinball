@@ -104,6 +104,8 @@ public:
    };
    // Computes the environment lighting maps on the CPU (all backends), both empty if the image can not be read. Stateless.
    static EnvmapPrecalcResult EnvmapPrecalc(const std::shared_ptr<const BaseTexture>& envTex, const unsigned int irradianceWidth, const unsigned int irradianceHeight);
+   // Builds the GGX split-sum DFG LUT (Karis' environment BRDF approximation): x = NoV, y = roughness, stores (scale, bias). Stateless.
+   static std::shared_ptr<BaseTexture> BuildPBRDFGLUT();
    const vector<RenderView*>& GetViews() const { return m_renderViews; }
    RenderView* CreateEditorView(); // Registers a Kind::Editor view (an editor viewport drawing to its area of a shared output)
    void ReleaseEditorView(RenderView* view); // Unregisters a view made by CreateEditorView (destroyed at the next frame's record start)
