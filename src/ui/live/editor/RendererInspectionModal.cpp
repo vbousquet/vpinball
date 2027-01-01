@@ -64,34 +64,50 @@ void RendererInspectionModal::Render()
       if (m_editor.m_player->m_renderer->IsUsingDepthPrepass())
       {
          ImGui::RadioButton("Depth prepass depth", &m_passSelection, IF_DEPTH);
+         if (m_passSelection == IF_DEPTH)
+         {
+            // The table content clusters in a narrow band of the hyperbolic depth: remap the display range
+            ImGui::Indent();
+            ImGui::SliderFloat("Depth range min", &m_editor.m_player->m_infoDepthRangeMin, 0.f, 1.f, "%.4f");
+            ImGui::SliderFloat("Depth range max", &m_editor.m_player->m_infoDepthRangeMax, 0.f, 1.f, "%.4f");
+            if (m_editor.m_player->m_infoDepthRangeMin > m_editor.m_player->m_infoDepthRangeMax)
+               m_editor.m_player->m_infoDepthRangeMin = m_editor.m_player->m_infoDepthRangeMax;
+            ImGui::Unindent();
+         }
          if (m_editor.m_player->m_renderer->m_renderDevice->m_depthPrepassNormals)
             ImGui::RadioButton("Depth prepass normals", &m_passSelection, IF_NORMAL);
          if (m_editor.m_player->m_renderer->IsMotionVectorPrepass())
             ImGui::RadioButton("Depth prepass motion vectors", &m_passSelection, IF_MOTION_VECTORS);
+         ImGui::RadioButton("SSR specular weight", &m_passSelection, IF_SSR_SIDEBAND_WEIGHT);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Specular sideband of the PBR shading pass: split sum indirect specular weight (colored for metals, occlusion included)");
+         ImGui::RadioButton("SSR specular roughness", &m_passSelection, IF_SSR_SIDEBAND_ROUGHNESS);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("Specular sideband of the PBR shading pass: per pixel roughness (specular antialiasing widening included)");
          ImGui::RadioButton("SSR reflection sources", &m_passSelection, IF_SSR_DEBUG);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-            ImGui::SetTooltip("Color coding of the reflection pipeline:\n"
-                              "Green: exact planar reflection (pixel projected)\n"
-                              "Olive: planar reflection, dilation hole fill\n"
-                              "Blue: marched screen space hit (brightness = hit quality)\n"
-                              "Magenta: probe fallback\n"
-                              "Yellow: march converged but hit rejected (thickness or screen edge)\n"
-                              "Brown: reflection direction tilts backward behind the camera\n"
-                              "Orange: march left the screen\n"
-                              "Red: march exhausted its iteration budget (parallel racing)\n"
+            ImGui::SetTooltip("Color coding of the reflection pipeline, in the priority order of the chain:\n"
+                              "Cyan - Probe: exact planar reflection\n"
+                              "Green - PPR: exact planar reflection (pixel projected)\n"
+                              "Olive - PPR: exact planar reflection, hole filled\n"
+                              "Blue - SSR: marched hit (brightness = hit quality)\n"
+                              "Yellow - SSR: march converged, hit rejected (thickness or screen edge)\n"
+                              "Orange - SSR: march left the screen\n"
+                              "Red - SSR: march iteration overflow (parallel racing)\n"
+                              "Magenta - Env: fallback (reflection tilts behind the camera)\n"
                               "White: no reflection strength authored\n"
                               "Black: sky or no depth");
          if (m_passSelection == IF_SSR_DEBUG)
          {
             ImGui::Indent();
-            ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.1f, 1.0f), "Exact planar reflection");
-            ImGui::TextColored(ImVec4(0.45f, 0.65f, 0.0f, 1.0f), "Planar reflection, hole filled");
-            ImGui::TextColored(ImVec4(0.2f, 0.4f, 1.0f, 1.0f), "Marched screen space hit");
-            ImGui::TextColored(ImVec4(1.0f, 0.1f, 1.0f, 1.0f), "Probe fallback");
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "March converged, hit rejected");
-            ImGui::TextColored(ImVec4(0.5f, 0.25f, 0.05f, 1.0f), "Reflection tilts behind camera");
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.0f, 1.0f), "March left the screen");
-            ImGui::TextColored(ImVec4(1.0f, 0.1f, 0.0f, 1.0f), "March iteration overflow");
+            ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "Probe: exact planar reflection");
+            ImGui::TextColored(ImVec4(0.1f, 1.0f, 0.1f, 1.0f), "PPR: exact planar reflection");
+            ImGui::TextColored(ImVec4(0.45f, 0.65f, 0.0f, 1.0f), "PPR: exact planar reflection, hole filled");
+            ImGui::TextColored(ImVec4(0.2f, 0.4f, 1.0f, 1.0f), "SSR: marched hit");
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "SSR: march converged, hit rejected");
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.0f, 1.0f), "SSR: march left the screen");
+            ImGui::TextColored(ImVec4(1.0f, 0.1f, 0.0f, 1.0f), "SSR: march iteration overflow");
+            ImGui::TextColored(ImVec4(1.0f, 0.1f, 1.0f, 1.0f), "Env: fallback (behind camera)");
             ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "No reflection strength authored");
             ImGui::TextColored(ImVec4(0.1f, 0.1f, 0.1f, 1.0f), "Sky or no depth");
             ImGui::Unindent();
@@ -103,7 +119,6 @@ void RendererInspectionModal::Render()
       }
       if (m_passSelection >= 100 + static_cast<int>(m_editor.m_table->m_vrenderprobe.size()))
          m_passSelection = IF_FPS;
-      ImGui::Checkbox("SSR environment fallback of uncovered rays", &m_editor.m_player->m_ssrEnvFallback);
       if (m_passSelection < 100)
          m_editor.m_player->m_infoMode = (InfoMode)m_passSelection;
       else

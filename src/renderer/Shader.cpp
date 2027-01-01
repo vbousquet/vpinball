@@ -221,6 +221,8 @@ Shader::TechniqueDef Shader::shaderTechniqueNames[static_cast<unsigned int>(Shad
    SHADER_TECHNIQUE(fb_prepass_depth), // Display debug depth prepass depth attachment
    SHADER_TECHNIQUE(fb_prepass_normal), // Display debug depth prepass shaded normals
    SHADER_TECHNIQUE(fb_prepass_motion), // Display debug depth prepass motion vectors
+   SHADER_TECHNIQUE(fb_ssr_sideband_weight), // Display debug specular sideband weight (PBR indirect specular)
+   SHADER_TECHNIQUE(fb_ssr_sideband_roughness), // Display debug specular sideband roughness
    SHADER_TECHNIQUE(fb_AO_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_AO_no_filter_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_motionblur),
@@ -446,6 +448,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_pprParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_depthRange, 1), // Renderer inspection: depth visualization remap range (x = min, y = max)
    SHADER_UNIFORM(ShaderUniformType::Float4v, u_ssrProbePlanes, 4),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
@@ -1662,24 +1665,23 @@ void Shader::Load()
       // PBR material shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_noat), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_notex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_t_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_pbr_bake), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_noat),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_notex),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_notex),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_tex),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_pbr_bake_t_notex),
       // Bake data and inspection shaders
       BGFX_EMBEDDED_SHADER_ST(vs_bake), BGFX_EMBEDDED_SHADER_ST(fs_bake_uv), BGFX_EMBEDDED_SHADER_ST(fs_bake_ao), BGFX_EMBEDDED_SHADER_ST(fs_bake_bent_normal),
       BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_light), BGFX_EMBEDDED_SHADER_ST(fs_bake_direct_slots),
       // Bake-aware basic material shaders
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_tex), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_basic_bake_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_noat),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_notex_noat),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex_ballshadow),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_tex_at), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_basic_bake_notex_noat), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_unshaded_tex_ballshadow),
       BGFX_EMBEDDED_SHADER_ST_CLIP(vs_depth), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_depth_mv), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_notex), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_notex_n), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex_n), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex_at),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex_at_n), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_notex_n_mv), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex_n_mv),
       BGFX_EMBEDDED_SHADER_ST_CLIP(fs_depth_tex_at_n_mv), BGFX_EMBEDDED_SHADER(vs_vr_mask),
       // Ball shaders
-      BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_raycast), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_trail),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth_n), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth_n_mv),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_nodecal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_nodecal),
-      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_trail), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_debug),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_raycast), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_ball_trail), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth_n), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_depth_n_mv), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_nodecal),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_equirectangular_decal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_nodecal), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_spherical_decal),
+      BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_trail), BGFX_EMBEDDED_SHADER_ST_CLIP(fs_ball_debug),
       // DMD, Display & Sprite shaders
       BGFX_EMBEDDED_SHADER_ST(vs_dmd_noworld), BGFX_EMBEDDED_SHADER_ST_CLIP(vs_dmd_world), BGFX_EMBEDDED_SHADER_CLIP(fs_dmd), BGFX_EMBEDDED_SHADER_CLIP(fs_display_dmd),
       BGFX_EMBEDDED_SHADER_CLIP(fs_display_seg), BGFX_EMBEDDED_SHADER_CLIP(fs_display_crt), BGFX_EMBEDDED_SHADER_CLIP(fs_display_crtnuance), BGFX_EMBEDDED_SHADER_CLIP(fs_sprite_tex),
@@ -1703,9 +1705,11 @@ void Shader::Load()
       BGFX_EMBEDDED_SHADER_ST(fs_pp_tonemap_wcg_ao_nofilter),
       // Screen Space post-processes
       BGFX_EMBEDDED_SHADER_ST(fs_pp_ao_filter), BGFX_EMBEDDED_SHADER_ST(fs_pp_ao_nofilter), BGFX_EMBEDDED_SHADER_ST(fs_pp_ao_display), BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_depth),
-      BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_normal), BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_motion), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssao), BGFX_EMBEDDED_SHADER_ST(fs_pp_bloom), BGFX_EMBEDDED_SHADER_ST(fs_pp_mirror),
-      BGFX_EMBEDDED_SHADER_ST(fs_pp_copy), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_trace), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_denoise), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_temporal), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_resolve), BGFX_EMBEDDED_SHADER_ST(fs_pp_copy_depth), BGFX_EMBEDDED_SHADER_ST(fs_pp_output_encode),
-      BGFX_EMBEDDED_SHADER(fs_pp_passthrough),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_normal), BGFX_EMBEDDED_SHADER_ST(fs_pp_prepass_motion), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_sideband_weight),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_sideband_roughness), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssao), BGFX_EMBEDDED_SHADER_ST(fs_pp_bloom), BGFX_EMBEDDED_SHADER_ST(fs_pp_mirror),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_copy), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_trace), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_denoise),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_temporal), BGFX_EMBEDDED_SHADER_ST(fs_pp_ssr_hiz_resolve), BGFX_EMBEDDED_SHADER_ST(fs_pp_copy_depth),
+      BGFX_EMBEDDED_SHADER_ST(fs_pp_output_encode), BGFX_EMBEDDED_SHADER(fs_pp_passthrough),
       // Motion Blur as post-processes
       BGFX_EMBEDDED_SHADER_ST(fs_pp_motionblur),
       // Anti-Aliasing as post-processes
@@ -1906,6 +1910,8 @@ void Shader::Load()
       loadProgram(embeddedShaders, ShaderTechnique::fb_prepass_depth, STEREO(vs_postprocess), STEREO(fs_pp_prepass_depth));
       loadProgram(embeddedShaders, ShaderTechnique::fb_prepass_normal, STEREO(vs_postprocess), STEREO(fs_pp_prepass_normal));
       loadProgram(embeddedShaders, ShaderTechnique::fb_prepass_motion, STEREO(vs_postprocess), STEREO(fs_pp_prepass_motion));
+      loadProgram(embeddedShaders, ShaderTechnique::fb_ssr_sideband_weight, STEREO(vs_postprocess), STEREO(fs_pp_ssr_sideband_weight));
+      loadProgram(embeddedShaders, ShaderTechnique::fb_ssr_sideband_roughness, STEREO(vs_postprocess), STEREO(fs_pp_ssr_sideband_roughness));
       loadProgram(embeddedShaders, ShaderTechnique::fb_AO_static, STEREO(vs_postprocess), STEREO(fs_pp_ao_filter));
       loadProgram(embeddedShaders, ShaderTechnique::fb_AO_no_filter_static, STEREO(vs_postprocess), STEREO(fs_pp_ao_nofilter));
       loadProgram(embeddedShaders, ShaderTechnique::fb_bloom, STEREO(vs_postprocess), STEREO(fs_pp_bloom));

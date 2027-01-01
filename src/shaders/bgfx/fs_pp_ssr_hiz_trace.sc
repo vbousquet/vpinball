@@ -34,7 +34,7 @@ SAMPLER2D(tex_env,                  1); // Environment map mip chain (final fall
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 SAMPLER2DSTEREO(tex_ssr_sideband, 8); // Specular sideband of the main shading pass (per pixel roughness of the PBR parts)
 
-uniform vec4 u_ssrProbeParams; // x = active probe count, z = environment fallback toggle
+uniform vec4 u_ssrProbeParams; // x = active probe count, y = reflection sources debug visualization flag
 uniform vec4 u_ssrProbePlanes[4]; // world space reflection plane of the probes (xyz = normal, w = plane offset: dot(n, x) + w = 0)
 uniform vec4 fenvEmissionScale_TexWidth; // x = environment emission scale, y = environment map height
 uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
@@ -271,34 +271,26 @@ void main()
    // its indirect specular, continuous everywhere by construction: a continuous approximate baseline is
    // perceptually preferable to the alternation of hits and black misses, binary covered/uncovered
    // coverage at pixel frequency being the curved surface moire
-   vec3 fallbackRad = vec3(0.0, 0.0, 0.0);
-   bool envValid = false;
-   if (u_ssrProbeParams.z > 0.5)
-   {
-      const vec3 wR = mul(mPprViewInv, vec4(R, 0.0)).xyz; // Rotation only (rigid transform)
-      const float envLod = clampedRoughness * log2(fenvEmissionScale_TexWidth.y);
-      fallbackRad = texture2DLod(tex_env, ray_to_equirectangular_uv(normalize(wR)), envLod).rgb * fenvEmissionScale_TexWidth.x;
-      envValid = true;
-   }
+   const vec3 wR = mul(mPprViewInv, vec4(R, 0.0)).xyz; // Rotation only (rigid transform)
+   const float envLod = clampedRoughness * log2(fenvEmissionScale_TexWidth.y);
+   const vec3 fallbackRad = texture2DLod(tex_env, ray_to_equirectangular_uv(normalize(wR)), envLod).rgb * fenvEmissionScale_TexWidth.x;
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
 
    if (u_ssrProbeParams.y > 0.5)
    {
       // Debug visualization of the reflection sources, the channels mixing with the same weights as
-      // the radiance composition: green = exact planar reflection (pixel projected, olive when dilation
-      // filled rather than direct scatter), blue = marched
-      // screen space hit, magenta = environment fallback, yellow = the march converged but the
-      // hit was rejected (thickness or screen edge), brown = the reflection direction tilts backward
-      // behind the camera (content unresolvable in screen space), orange = the march left the screen,
-      // red = the march exhausted its iteration budget without converging (parallel racing), white =
-      // no reflection strength authored. Black means sky or no depth
+      // the radiance composition: cyan = probe exact planar reflection, green = pixel-projected exact
+      // planar reflection (olive when dilation filled rather than direct scatter), blue = marched
+      // screen space hit, yellow = the march converged but the hit was rejected (thickness or screen
+      // edge), magenta = environment fallback of a reflection direction tilting backward behind the
+      // camera (content unresolvable in screen space), orange = the march left the screen, red = the
+      // march exhausted its iteration budget without converging (parallel racing), white = no
+      // reflection strength authored. Black means sky or no depth
       const float marchW = quality;
       const float fallbackW = 1.0 - quality;
       vec3 fallbackColor;
-      if (envValid)
-         fallbackColor = vec3(1.0, 0.0, 1.0); // Environment fallback
-      else if (R.z > 0.0001)
-         fallbackColor = vec3(0.5, 0.25, 0.05); // Reflection direction tilting backward behind the camera
+      if (R.z > 0.0001)
+         fallbackColor = vec3(1.0, 0.0, 1.0); // Environment fallback: the reflection direction tilts backward behind the camera, unresolvable in screen space
       else if (hit.w > 0.0)
          fallbackColor = vec3(1.0, 0.8, 0.0); // Converged but rejected
       else if (any(lessThan(hit.xy, vec2(0.0, 0.0))) || any(greaterThan(hit.xy, vec2(1.0, 1.0))))

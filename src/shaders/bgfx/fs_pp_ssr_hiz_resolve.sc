@@ -78,10 +78,12 @@ void main()
    const vec2 u = v_texcoord0;
    const vec3 color0 = texStereoNoLod(tex_fb_filtered, u).rgb;
 
+   const bool debugMode = u_ssrProbeParams.y > 0.5;
    const float depth0 = texStereoNoLod(tex_depth, u).x;
    if ((depth0 == 1.0) || (depth0 == 0.0))
    {
-      gl_FragColor = vec4(color0, 1.0);
+      // Debug: black = sky or no depth (the visualization is the pure reflection source, unmixed)
+      gl_FragColor = debugMode ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(color0, 1.0);
       return;
    }
 
@@ -92,7 +94,7 @@ void main()
    // metals, occlusion included), the environment specular having been deferred there instead of shaded in
    // the base pass. Legacy parts keep the additive strength x fresnel weighting of the original pipeline
    const bool isPbr = attrib.z > 0.5;
-   if (!isPbr && (strength < 0.005))
+   if (!isPbr && (strength < 0.005) && !debugMode)
    {
       gl_FragColor = vec4(color0, 1.0);
       return;
@@ -111,7 +113,7 @@ void main()
    const float cosTheta = saturate(dot(N, Vv));
    const float fresnelW = 0.4 + 0.6 * pow(1.0 - cosTheta, 3.0);
    const vec3 reflW = isPbr ? sideband.rgb : vec3_splat(strength * fresnelW);
-   if (isPbr && (reflW.r + reflW.g + reflW.b < 0.005))
+   if (isPbr && (reflW.r + reflW.g + reflW.b < 0.005) && !debugMode)
    {
       gl_FragColor = vec4(color0, 1.0);
       return;
@@ -133,7 +135,7 @@ void main()
    // resolution, the pixel-projected entries of a plane applying only when no probe covers it
    const vec3 probePosW = mul(mPprViewInv, vec4(posV, 1.0)).xyz;
    const vec3 probeNormalW = mul(mPprViewInv, vec4(N, 0.0)).xyz;
-   const int nProbes = int(u_ssrProbeParams.x + 0.5);
+   const int nProbes = debugMode ? 0 : int(u_ssrProbeParams.x + 0.5);
    int probeIdx = -1;
    UNROLL for (int probeI = 0; probeI < 4; probeI++)
    {
@@ -223,5 +225,8 @@ void main()
    // makes it meaningful everywhere, so there is no hit rate to normalize nor miss to fade. In particular
    // un-premultiplying low confidence samples was tried and only amplified the artifact prone pixels
    // (screen edges, thin geometry) back to full strength.
-   gl_FragColor = vec4(color0 + reflW * accum.rgb, 1.0);
+   // Debug: the visualization is the pure reflection source color, neither mixed with the rendered
+   // scene nor weighted by the surface reflectance (which would dim the sources away exactly where
+   // the reflection is weak and the diagnostic most needed)
+   gl_FragColor = debugMode ? vec4(accum.rgb, 1.0) : vec4(color0 + reflW * accum.rgb, 1.0);
 }

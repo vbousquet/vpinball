@@ -72,6 +72,8 @@ enum InfoMode
    IF_NORMAL,
    IF_MOTION_VECTORS,
    IF_SSR_DEBUG,
+   IF_SSR_SIDEBAND_WEIGHT,
+   IF_SSR_SIDEBAND_ROUGHNESS,
    IF_INVALID
 };
 
@@ -374,7 +376,8 @@ public:
    InfoMode m_infoMode = IF_NONE;
    unsigned int m_infoProbeIndex = 0;
    int m_infoBakeLightIndex = 0;
-   bool m_ssrEnvFallback = true; // Evaluation toggle: uncheck in the renderer inspection to fade uncovered reflection rays to black instead of the environment lighting
+   float m_infoDepthRangeMin = 0.f; // Renderer inspection: depth visualization range (hyperbolic depth units), remapped to the full display range
+   float m_infoDepthRangeMax = 1.f;
 #pragma endregion
 
 

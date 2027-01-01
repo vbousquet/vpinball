@@ -229,6 +229,8 @@ enum class ShaderTechnique : unsigned int
    SHADER_TECHNIQUE(fb_prepass_depth), // Display debug depth prepass depth attachment
    SHADER_TECHNIQUE(fb_prepass_normal), // Display debug depth prepass shaded normals
    SHADER_TECHNIQUE(fb_prepass_motion), // Display debug depth prepass motion vectors
+   SHADER_TECHNIQUE(fb_ssr_sideband_weight), // Display debug specular sideband weight (PBR indirect specular)
+   SHADER_TECHNIQUE(fb_ssr_sideband_roughness), // Display debug specular sideband roughness
    SHADER_TECHNIQUE(fb_AO_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_AO_no_filter_static), // Apply AO during static prerender pass (no tonemapping)
    SHADER_TECHNIQUE(fb_motionblur),
@@ -442,6 +444,7 @@ enum class ShaderUniform : unsigned int
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrTemporal, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_pprParams, 1),
    SHADER_UNIFORM(ShaderUniformType::Float4, u_ssrProbeParams, 1),
+   SHADER_UNIFORM(ShaderUniformType::Float4, u_depthRange, 1), // Renderer inspection: depth visualization remap range (x = min, y = max)
    SHADER_UNIFORM(ShaderUniformType::Float4v, u_ssrProbePlanes, 4),
    SHADER_UNIFORM(ShaderUniformType::Float4x4, u_pprMatViewInv, 2), // +1 Matrix for stereo
    SHADER_UNIFORM(ShaderUniformType::Float4, ssrAttributes, 1),
