@@ -99,6 +99,10 @@ public:
    {
       // Mip chain of the environment map: level 0 is the image, the levels the glossy lookup reads are prefiltered with the lobes it maps to them
       vector<std::shared_ptr<const BaseTexture>> glossyMips;
+      // GGX importance sampled mip chain for the PBR split-sum lookup: level k is the convolution of the environment
+      // with the GGX lobe of roughness k / log2(height) around the reflection direction (level 0 is the image, shared
+      // with the glossy chain). Kept separate from the legacy chain, whose power-cosine lobes serve the Blinn-Phong lookup.
+      vector<std::shared_ptr<const BaseTexture>> pbrMips;
       // Diffuse irradiance map (tex_diffuse_env), same equirectangular mapping
       std::shared_ptr<BaseTexture> irradiance;
    };
@@ -565,6 +569,7 @@ private:
    std::shared_ptr<Sampler> m_aoDitherSampler = nullptr;
 
    std::shared_ptr<Sampler> m_envSampler = nullptr;
+   std::shared_ptr<Sampler> m_pbrEnvSampler = nullptr; // GGX convolved environment chain for the PBR split-sum lookup (tex_pbr_env)
    std::shared_ptr<Sampler> m_ballEnvSampler = nullptr;
 
    bool m_ss_refl;

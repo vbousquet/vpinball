@@ -6,7 +6,7 @@
 // - packed ORM (occlusion/roughness/metallic) from tex_pbr_orm multiplied by the material factors
 // - emission from tex_pbr_emission * pbrEmission
 // - indirect diffuse lighting from the prefiltered irradiance envmap (tex_diffuse_env)
-// - indirect specular from the envmap mip chain (tex_env), evaluated in-shader and weighted by the split-sum approximation
+// - indirect specular from the GGX convolved envmap chain (tex_pbr_env), evaluated in-shader and weighted by the split-sum approximation
 //   (DFG LUT + multiscattering compensation + Lagarde's specular occlusion)
 // - thin-surface translucency: backlit transmission through printed/clear plastics, masked by the ORM alpha channel
 // - TRANSPARENT variant outputs premultiplied radiance (ONE/INVSRC_ALPHA blend state)
@@ -32,7 +32,7 @@ $input v_worldPos, v_tablePos, v_normal, v_texcoord0
 #ifdef TEX
 SAMPLER2D      (tex_base_color, 0); // base color
 #endif
-SAMPLER2D      (tex_env, 1); // envmap
+SAMPLER2D      (tex_pbr_env, 5); // GGX convolved envmap chain (split-sum prefilter)
 SAMPLER2D      (tex_diffuse_env, 2); // envmap radiance
 SAMPLER2D      (tex_base_normalmap, 4); // normal map
 SAMPLER2D      (tex_pbr_orm, 8); // packed occlusion/roughness/metallic map
@@ -169,7 +169,7 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
    const float SO = saturate(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
    const vec3 R = mul(vec4(reflect(-V, N), 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
    const float lod = roughness * log2(fenvEmissionScale_TexWidth.y);
-   envSpec = texture2DLod(tex_env, ray_to_equirectangular_uv(R), lod).xyz * fenvEmissionScale_TexWidth.x;
+   envSpec = texture2DLod(tex_pbr_env, ray_to_equirectangular_uv(R), lod).xyz * fenvEmissionScale_TexWidth.x;
    return (Fss + Fms) * SO;
 }
 

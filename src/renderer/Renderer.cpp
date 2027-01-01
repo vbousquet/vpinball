@@ -446,11 +446,15 @@ void Renderer::SetupEnvironmentMap()
    const unsigned int irradianceHeight = max(1u, min(envTex->height(), 256u) / 8);
    EnvmapPrecalcResult envPrecalc = EnvmapPrecalc(envTex, 2 * irradianceHeight, irradianceHeight);
    if (!envPrecalc.glossyMips.empty())
+   {
       m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envPrecalc.glossyMips);
+      m_pbrEnvSampler = !envPrecalc.pbrMips.empty() ? std::make_shared<Sampler>(m_renderDevice, "Table PBR Env"s, envPrecalc.pbrMips) : m_envSampler;
+   }
    else // Not readable on the CPU (not expected): GPU mipmaps (2x2 averages, so the glossy lookup is sharper than intended), no diffuse lighting
    {
       PLOGE << "Failed to compute the environment map mipmaps and irradiance";
       m_envSampler = std::make_shared<Sampler>(m_renderDevice, "Table Env"s, envTex, false);
+      m_pbrEnvSampler = m_envSampler;
       envPrecalc.irradiance = BaseTexture::Create(1, 1, BaseTexture::SRGBA);
       if (envPrecalc.irradiance)
          memset(envPrecalc.irradiance->data(), 0, 4);
@@ -552,6 +556,7 @@ Renderer::~Renderer()
    m_envRadianceTexture.reset();
    m_ballEnvSampler = nullptr;
    m_envSampler = nullptr;
+   m_pbrEnvSampler = nullptr;
    m_aoDitherSampler = nullptr;
    // Views own render targets: they must be released while the render device is still alive
    m_vrMirrorView = nullptr;
@@ -850,6 +855,118 @@ void PrefilterEnvLevel(const EnvLevel& src, EnvLevel& dst, const float power, pr
    pool.wait_until_empty();
    pool.wait_until_nothing_in_flight();
 }
+
+// Bilinear sample of a linear float equirectangular level in a direction, wrapping in longitude, clamping in colatitude.
+// The mapping matches ray_to_equirectangular_uv: colatitude theta from +Z over the rows, longitude phi = u 2pi + pi.
+inline void SampleEnvLevel(const EnvLevel& lvl, const float dx, const float dy, const float dz, float* const __restrict out)
+{
+   float u = atan2f(dy, dx) * (float)(0.5 / M_PI) - 0.5f;
+   u -= floorf(u);
+   const float v = acosf(clamp(dz, -1.f, 1.f)) * (float)(1.0 / M_PI);
+   const float fx = u * (float)lvl.w - 0.5f, fy = v * (float)lvl.h - 0.5f;
+   const int x0 = static_cast<int>(floorf(fx)), y0 = static_cast<int>(floorf(fy));
+   const float tx = fx - floorf(fx), ty = clamp(fy - floorf(fy), 0.f, 1.f);
+   const int iw = static_cast<int>(lvl.w);
+   const int xx0 = ((x0 % iw) + iw) % iw, xx1 = ((xx0 + 1) % iw);
+   const int yy0 = clamp(y0, 0, static_cast<int>(lvl.h) - 1), yy1 = clamp(y0 + 1, 0, static_cast<int>(lvl.h) - 1);
+   for (unsigned int c = 0; c < 3; ++c)
+   {
+      const float s00 = lvl.rgb[(static_cast<size_t>(yy0) * lvl.w + xx0) * 3 + c], s01 = lvl.rgb[(static_cast<size_t>(yy0) * lvl.w + xx1) * 3 + c];
+      const float s10 = lvl.rgb[(static_cast<size_t>(yy1) * lvl.w + xx0) * 3 + c], s11 = lvl.rgb[(static_cast<size_t>(yy1) * lvl.w + xx1) * 3 + c];
+      out[c] = (s00 * (1.f - tx) + s01 * tx) * (1.f - ty) + (s10 * (1.f - tx) + s11 * tx) * ty;
+   }
+}
+
+// GGX convolution of the source level around the direction of each texel of dst, by Monte Carlo importance sampling of
+// the half vector distribution, following the reference split-sum prefiltering (Karis/Unreal, Godot cubemap_roughness):
+// the texel direction doubles as the lobe axis (V = N = R), the environment is sampled at the reflected light directions
+// weighted by NoL. Deterministic: Hammersley sequence with a per-texel Cranley-Patterson rotation decorrelating the noise
+// of neighboring texels. A uniform environment is preserved exactly whatever the roughness (ratio estimator).
+void PrefilterEnvLevelGGX(const EnvLevel& src, EnvLevel& dst, const float roughness, progschj::ThreadPool& pool)
+{
+   constexpr unsigned int sampleCount = 512;
+   const float a = roughness * roughness;
+   const float a2 = a * a;
+   for (unsigned int y = 0; y < dst.h; ++y)
+   {
+      pool.enqueue_block(
+         [&src, &dst, a2, y]
+         {
+            set_denormals_flush_to_zero_once();
+            const float theta = ((float)y + 0.5f) / (float)dst.h * (float)M_PI;
+            const float sT = sinf(theta), cT = cosf(theta);
+            for (unsigned int x = 0; x < dst.w; ++x)
+            {
+               const float phi = ((float)x + 0.5f) / (float)dst.w * (float)(2.0 * M_PI) + (float)M_PI;
+               const float rx = sT * cosf(phi), ry = sT * sinf(phi), rz = cT;
+               // Tangent frame around the lobe axis R (V = N = R)
+               float tx, ty, tz, bx, by, bz;
+               if (fabsf(rz) < 0.999f)
+               {
+                  const float inv = 1.f / sqrtf(rx * rx + ry * ry);
+                  tx = -ry * inv;
+                  ty = rx * inv;
+                  tz = 0.f;
+               }
+               else
+               {
+                  tx = 0.f;
+                  ty = 1.f;
+                  tz = 0.f;
+               }
+               bx = ry * tz - rz * ty;
+               by = rz * tx - rx * tz;
+               bz = rx * ty - ry * tx;
+               // Deterministic per-texel Cranley-Patterson rotation offset of the low discrepancy sequence
+               unsigned int h = x * 0x8da6b343u ^ y * 0xd8163841u;
+               h = (h ^ (h >> 15u)) * 0xcb1ab31fu;
+               h ^= h >> 16u;
+               const float offsU = (float)(h & 0xFFFFu) * (float)(1.0 / 65536.0);
+               const float offsV = (float)(h >> 16u) * (float)(1.0 / 65536.0);
+               float sum_r = 0.f, sum_g = 0.f, sum_b = 0.f, sum_w = 0.f;
+               for (unsigned int i = 0; i < sampleCount; ++i)
+               {
+                  uint32_t bits = i;
+                  bits = (bits << 16u) | (bits >> 16u);
+                  bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+                  bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+                  bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+                  bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+                  float xi1 = (float)i / (float)sampleCount + offsU;
+                  float xi2 = (float)bits * 2.3283064365386963e-10f + offsV;
+                  xi1 -= floorf(xi1);
+                  xi2 -= floorf(xi2);
+                  // GGX importance sampling of the half vector in tangent space
+                  const float sphi = 2.f * (float)M_PI * xi1;
+                  const float cosT2 = sqrtf((1.f - xi2) / (1.f + (a2 - 1.f) * xi2));
+                  const float sinT2 = sqrtf(1.f - cosT2 * cosT2);
+                  const float hx = sinT2 * cosf(sphi), hy = sinT2 * sinf(sphi), hz = cosT2;
+                  const float hwx = hx * tx + hy * bx + hz * rx;
+                  const float hwy = hx * ty + hy * by + hz * ry;
+                  const float hwz = hx * tz + hy * bz + hz * rz;
+                  const float vdh = max(hwx * rx + hwy * ry + hwz * rz, 0.f);
+                  const float lx = 2.f * vdh * hwx - rx, ly = 2.f * vdh * hwy - ry, lz = 2.f * vdh * hwz - rz;
+                  const float nol = lx * rx + ly * ry + lz * rz;
+                  if (nol <= 0.f)
+                     continue;
+                  float s[3];
+                  SampleEnvLevel(src, lx, ly, lz, s);
+                  sum_r += s[0] * nol;
+                  sum_g += s[1] * nol;
+                  sum_b += s[2] * nol;
+                  sum_w += nol;
+               }
+               float* const o = dst.rgb.data() + (static_cast<size_t>(y) * dst.w + x) * 3;
+               const float inv = sum_w > 0.f ? 1.f / sum_w : 0.f;
+               o[0] = sum_r * inv;
+               o[1] = sum_g * inv;
+               o[2] = sum_b * inv;
+            }
+         });
+   }
+   pool.wait_until_empty();
+   pool.wait_until_nothing_in_flight();
+}
 }
 
 // The glossy lookup (DoEnvmapGlossy) reads the Blinn-Phong power n at the level of height h = 2 sqrt((n+1)/3), one level finer than
@@ -969,6 +1086,29 @@ Renderer::EnvmapPrecalcResult Renderer::EnvmapPrecalc(const std::shared_ptr<cons
       result.glossyMips.push_back(std::move(mip));
    }
 
+   // PBR split-sum chain: level k is the GGX convolution of the environment for roughness k / log2(H), matching the
+   // shader lookup lod = roughness * log2(height). Importance sampled from the finest linear level of width at most
+   // 1024: wider lobes integrate low frequencies and lose nothing to the 2x2 averaged sources, while the levels read
+   // at low roughness keep the resolution of the image for any authored envmap size.
+   result.pbrMips.reserve(numLevels);
+   result.pbrMips.push_back(result.glossyMips[0]); // Level 0 is the image itself (Dirac lobe), shared with the legacy chain
+   unsigned int ggxSource = levels[0].rgb.empty() ? 1 : 0;
+   while (ggxSource + 1 < numLevels && levels[ggxSource].w > 1024)
+      ++ggxSource;
+   for (unsigned int k = 1; k < numLevels; ++k)
+   {
+      EnvLevel convolved;
+      convolved.w = levels[k].w;
+      convolved.h = levels[k].h;
+      convolved.rgb.resize(levels[k].rgb.size());
+      const float roughness = min(1.f, static_cast<float>(k) / log2f(static_cast<float>(H)));
+      PrefilterEnvLevelGGX(levels[ggxSource], convolved, roughness, pool);
+      std::shared_ptr<const BaseTexture> mip = EncodeEnvLevel(convolved, format);
+      if (mip == nullptr)
+         return {};
+      result.pbrMips.push_back(std::move(mip));
+   }
+
    // Diffuse irradiance: the cosine weighted average of the envmap over the hemisphere (used as is by the shaders), sRGB for LDR envmaps
    EnvLevel irradiance;
    irradiance.w = irradianceWidth;
@@ -1003,6 +1143,7 @@ void Renderer::SetupShaders()
 
    UpdateBasicShaderMatrix();
    m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_env, m_envSampler);
+   m_renderDevice->m_basicShader->SetTexture(ShaderUniform::tex_pbr_env, m_pbrEnvSampler);
    m_renderDevice->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
    // Default HiZ SSR attributes of all parts (the additive global SSR amount of the legacy smear): probe reflected
    // primitives override this per part with their own strength/roughness, restored to this default after their draw

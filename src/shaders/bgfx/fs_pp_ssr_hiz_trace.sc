@@ -30,7 +30,7 @@ SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = 
 SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
 SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
 SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (primary content of the playfield plane reflections)
-SAMPLER2D(tex_env,                  1); // Environment map mip chain (final fallback of the reflection rays)
+SAMPLER2D(tex_pbr_env,              5); // GGX convolved environment chain (PBR split-sum fallback, replacing the legacy chain for PBR parts)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 SAMPLER2DSTEREO(tex_ssr_sideband, 8); // Specular sideband of the main shading pass (per pixel roughness of the PBR parts)
 
@@ -273,7 +273,7 @@ void main()
    // coverage at pixel frequency being the curved surface moire
    const vec3 wR = mul(mPprViewInv, vec4(R, 0.0)).xyz; // Rotation only (rigid transform)
    const float envLod = clampedRoughness * log2(fenvEmissionScale_TexWidth.y);
-   const vec3 fallbackRad = texture2DLod(tex_env, ray_to_equirectangular_uv(normalize(wR)), envLod).rgb * fenvEmissionScale_TexWidth.x;
+   const vec3 fallbackRad = texture2DLod(tex_pbr_env, ray_to_equirectangular_uv(normalize(wR)), envLod).rgb * fenvEmissionScale_TexWidth.x;
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
 
    if (u_ssrProbeParams.y > 0.5)
