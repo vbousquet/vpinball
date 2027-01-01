@@ -2075,6 +2075,16 @@ TEST_CASE("Bundled table templates load")
       const std::filesystem::path filePath = g_app->m_fileLocator.GetAppPath(FileLocator::AppSubFolder::Assets, file);
       INFO("Loading bundled table '", file, "'");
       CHECK(SUCCEEDED(table->LoadGameFromFilename(filePath, feedback)));
+      // Template tables ship without authored render probes: the load must synthesize the default
+      // dynamic playfield reflection probe, side walls being covered by planar probe reflections
+      const vector<RenderProbe *> &probes = table->GetRenderProbeList();
+      CHECK(probes.size() == 1);
+      if (probes.size() == 1)
+      {
+         CHECK(probes[0]->GetName() == RenderProbe::PLAYFIELD_REFLECTION_RENDERPROBE_NAME);
+         CHECK(probes[0]->GetType() == RenderProbe::PLANE_REFLECTION);
+         CHECK(probes[0]->GetReflectionMode() == RenderProbe::ReflectionMode::REFL_DYNAMIC);
+      }
       table->Release();
    }
 }

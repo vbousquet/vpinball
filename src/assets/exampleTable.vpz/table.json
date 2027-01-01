@@ -135,9 +135,7 @@
     "Rubber White",
     "Plastic with opaque image1"
   ],
-  "renderprobes": [
-    "Playfield Reflections"
-  ],
+  "renderprobes": [],
   "vbs_script": "script.vbs",
   "ui_custom_colors": [
     9422335,

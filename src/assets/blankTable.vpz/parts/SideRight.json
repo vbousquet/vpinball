@@ -30,7 +30,7 @@
   "overwrite_physics": true,
   "depth_bias": 0.0,
   "reflection_enabled": true,
-  "reflection_probe": "Right Side Reflections",
+  "reflection_probe": "",
   "refraction_probe": "",
   "friction": 0.019999999552965164,
   "scatter": 5.0,

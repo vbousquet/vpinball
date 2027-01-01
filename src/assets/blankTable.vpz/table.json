@@ -141,11 +141,7 @@
     "BackWall",
     "Ground"
   ],
-  "renderprobes": [
-    "Playfield Reflections",
-    "Left Side Reflections",
-    "Right Side Reflections"
-  ],
+  "renderprobes": [],
   "vbs_script": "script.vbs",
   "ui_custom_colors": [
     4831743,
