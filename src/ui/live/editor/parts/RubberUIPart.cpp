@@ -143,15 +143,15 @@ void RubberUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Rubber>(
          m_part, "Normal Map"s, //
          [](const Rubber* rubber) { return rubber->m_d.m_szNormalMap; }, //
-         [](Rubber* rubber, const string& v) { rubber->m_d.m_szNormalMap = v; });
+         [](Rubber* rubber, const string& v) { rubber->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Rubber>(
          m_part, "ORM Map"s, //
          [](const Rubber* rubber) { return rubber->m_d.m_szORMMap; }, //
-         [](Rubber* rubber, const string& v) { rubber->m_d.m_szORMMap = v; });
+         [](Rubber* rubber, const string& v) { rubber->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Rubber>(
          m_part, "Emission Map"s, //
          [](const Rubber* rubber) { return rubber->m_d.m_szEmissionMap; }, //
-         [](Rubber* rubber, const string& v) { rubber->m_d.m_szEmissionMap = v; });
+         [](Rubber* rubber, const string& v) { rubber->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

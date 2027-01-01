@@ -161,15 +161,15 @@ void TriggerUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Trigger>(
          m_part, "Normal Map"s, //
          [](const Trigger* trigger) { return trigger->m_d.m_szNormalMap; }, //
-         [](Trigger* trigger, const string& v) { trigger->m_d.m_szNormalMap = v; });
+         [](Trigger* trigger, const string& v) { trigger->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Trigger>(
          m_part, "ORM Map"s, //
          [](const Trigger* trigger) { return trigger->m_d.m_szORMMap; }, //
-         [](Trigger* trigger, const string& v) { trigger->m_d.m_szORMMap = v; });
+         [](Trigger* trigger, const string& v) { trigger->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Trigger>(
          m_part, "Emission Map"s, //
          [](const Trigger* trigger) { return trigger->m_d.m_szEmissionMap; }, //
-         [](Trigger* trigger, const string& v) { trigger->m_d.m_szEmissionMap = v; });
+         [](Trigger* trigger, const string& v) { trigger->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

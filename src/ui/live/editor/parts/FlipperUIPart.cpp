@@ -242,15 +242,15 @@ void FlipperUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Flipper>(
          m_part, "Normal Map"s, //
          [](const Flipper* flipper) { return flipper->m_d.m_szNormalMap; }, //
-         [](Flipper* flipper, const string& v) { flipper->m_d.m_szNormalMap = v; });
+         [](Flipper* flipper, const string& v) { flipper->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Flipper>(
          m_part, "ORM Map"s, //
          [](const Flipper* flipper) { return flipper->m_d.m_szORMMap; }, //
-         [](Flipper* flipper, const string& v) { flipper->m_d.m_szORMMap = v; });
+         [](Flipper* flipper, const string& v) { flipper->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Flipper>(
          m_part, "Emission Map"s, //
          [](const Flipper* flipper) { return flipper->m_d.m_szEmissionMap; }, //
-         [](Flipper* flipper, const string& v) { flipper->m_d.m_szEmissionMap = v; });
+         [](Flipper* flipper, const string& v) { flipper->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

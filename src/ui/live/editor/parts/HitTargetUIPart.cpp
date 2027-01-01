@@ -133,15 +133,15 @@ void HitTargetUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<HitTarget>(
          m_part, "Normal Map"s, //
          [](const HitTarget* hitTarget) { return hitTarget->m_d.m_szNormalMap; }, //
-         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szNormalMap = v; });
+         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<HitTarget>(
          m_part, "ORM Map"s, //
          [](const HitTarget* hitTarget) { return hitTarget->m_d.m_szORMMap; }, //
-         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szORMMap = v; });
+         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<HitTarget>(
          m_part, "Emission Map"s, //
          [](const HitTarget* hitTarget) { return hitTarget->m_d.m_szEmissionMap; }, //
-         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szEmissionMap = v; });
+         [](HitTarget* hitTarget, const string& v) { hitTarget->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

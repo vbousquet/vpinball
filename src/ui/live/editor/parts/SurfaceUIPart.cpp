@@ -170,15 +170,15 @@ void SurfaceUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Surface>(
          m_part, "Normal Map"s, //
          [](const Surface* surf) { return surf->m_d.m_szNormalMap; }, //
-         [](Surface* surf, const string& v) { surf->m_d.m_szNormalMap = v; });
+         [](Surface* surf, const string& v) { surf->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Surface>(
          m_part, "ORM Map"s, //
          [](const Surface* surf) { return surf->m_d.m_szORMMap; }, //
-         [](Surface* surf, const string& v) { surf->m_d.m_szORMMap = v; });
+         [](Surface* surf, const string& v) { surf->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Surface>(
          m_part, "Emission Map"s, //
          [](const Surface* surf) { return surf->m_d.m_szEmissionMap; }, //
-         [](Surface* surf, const string& v) { surf->m_d.m_szEmissionMap = v; });
+         [](Surface* surf, const string& v) { surf->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

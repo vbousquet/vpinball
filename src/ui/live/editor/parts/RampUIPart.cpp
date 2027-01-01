@@ -154,15 +154,15 @@ void RampUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Ramp>(
          m_part, "Normal Map"s, //
          [](const Ramp* ramp) { return ramp->m_d.m_szNormalMap; }, //
-         [](Ramp* ramp, const string& v) { ramp->m_d.m_szNormalMap = v; });
+         [](Ramp* ramp, const string& v) { ramp->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Ramp>(
          m_part, "ORM Map"s, //
          [](const Ramp* ramp) { return ramp->m_d.m_szORMMap; }, //
-         [](Ramp* ramp, const string& v) { ramp->m_d.m_szORMMap = v; });
+         [](Ramp* ramp, const string& v) { ramp->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Ramp>(
          m_part, "Emission Map"s, //
          [](const Ramp* ramp) { return ramp->m_d.m_szEmissionMap; }, //
-         [](Ramp* ramp, const string& v) { ramp->m_d.m_szEmissionMap = v; });
+         [](Ramp* ramp, const string& v) { ramp->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.EndSection();
    }
 

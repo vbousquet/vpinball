@@ -138,15 +138,15 @@ void PlungerUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Plunger>(
          m_part, "Normal Map"s, //
          [](const Plunger* plunger) { return plunger->m_d.m_szNormalMap; }, //
-         [](Plunger* plunger, const string& v) { plunger->m_d.m_szNormalMap = v; });
+         [](Plunger* plunger, const string& v) { plunger->m_d.m_szNormalMap = v; }, "Tangent-space normal map: linear data texture, no color gamma");
       props.ImageCombo<Plunger>(
          m_part, "ORM Map"s, //
          [](const Plunger* plunger) { return plunger->m_d.m_szORMMap; }, //
-         [](Plunger* plunger, const string& v) { plunger->m_d.m_szORMMap = v; });
+         [](Plunger* plunger, const string& v) { plunger->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Plunger>(
          m_part, "Emission Map"s, //
          [](const Plunger* plunger) { return plunger->m_d.m_szEmissionMap; }, //
-         [](Plunger* plunger, const string& v) { plunger->m_d.m_szEmissionMap = v; });
+         [](Plunger* plunger, const string& v) { plunger->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
 
       props.EndSection();
    }

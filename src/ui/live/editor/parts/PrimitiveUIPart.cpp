@@ -306,11 +306,11 @@ void PrimitiveUIPart::UpdatePropertyPane(PropertyPane& props)
       props.ImageCombo<Primitive>(
          m_part, "ORM Map"s, //
          [](const Primitive* primitive) { return primitive->m_d.m_szORMMap; }, //
-         [](Primitive* primitive, const string& v) { primitive->m_d.m_szORMMap = v; });
+         [](Primitive* primitive, const string& v) { primitive->m_d.m_szORMMap = v; }, "Packed occlusion (R), roughness (G), metallic (B): linear data texture; the alpha channel masks thin-surface transmission (VPX extension)");
       props.ImageCombo<Primitive>(
          m_part, "Emission Map"s, //
          [](const Primitive* primitive) { return primitive->m_d.m_szEmissionMap; }, //
-         [](Primitive* primitive, const string& v) { primitive->m_d.m_szEmissionMap = v; });
+         [](Primitive* primitive, const string& v) { primitive->m_d.m_szEmissionMap = v; }, "Emission color texture: sRGB authored like the base color (glTF compatible)");
       props.InputFloat<Primitive>(
          m_part, "Disable Spot Lights"s, //
          [](const Primitive* primitive) { return primitive->m_d.m_disableLightingTop; }, //
