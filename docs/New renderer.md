@@ -225,7 +225,7 @@ Add baked shadowing for static PBR direct lights on opaque bake receivers:
 
 This roadmap derives from the January 2027 audit of this renderer against the Godot 4.5 Forward+ clustered PBR shading. The audit concluded that the core metallic/roughness GGX baseline converges with Godot, that the pinball-specific lighting architecture (spherical bulbs, spectral baked visibility, analytic ball shadows, table-space clustering, split-sum-owned Hi-Z reflections, hybrid specular AA) is a strength to preserve, and that the principal gaps are, in priority order: environment prefilter physical consistency, BRDF energy/visibility coupling, texture color-space interoperability, material coverage (clearcoat, ball), dynamic shadow generality, and diffuse indirect transport. The steps below are ordered so that validation infrastructure lands before any shading change, and each shading change is verified against the harness of step 5.
 
-## Step 5 — PBR conformance validation harness (planned)
+## Step 5 — PBR conformance validation harness (implemented)
 
 ### Scope
 
@@ -247,7 +247,7 @@ Build the reference-validation infrastructure that all later shading steps are v
 - The harness runs in the non-interactive doctest suite with deterministic seeds.
 - Baseline captures and numerical deviations of the current implementation are recorded in this document as the reference point for steps 6 and 7.
 
-## Step 6 — GGX environment prefiltering (planned)
+## Step 6 — GGX environment prefiltering (implemented)
 
 ### Scope
 
@@ -270,7 +270,7 @@ Replace the legacy power-cosine environment convolution with a perceptual-roughn
 - Numerical comparison of prefiltered radiance against brute-force GGX convolution from the step 5 reference integrator.
 - Visual regression review on converted tables; deviations from step 5 baselines are expected and documented, not treated as failures.
 
-## Step 7 — BRDF energy consistency (planned)
+## Step 7 — BRDF energy consistency (implemented)
 
 ### Scope
 
@@ -292,7 +292,7 @@ Fix the energy/visibility coupling and Fresnel divergences identified by the aud
 - Step 5 harness numerical comparison before/after, with energy conservation demonstrably not regressed.
 - Documented visual review of metal and rough-plastic response on the conformance table and at least one converted stock table.
 
-## Step 8 — Texture color-space and authoring conformance (planned)
+## Step 8 — Texture color-space and authoring conformance (implemented)
 
 ### Scope
 
@@ -313,7 +313,7 @@ Establish and enforce a strict PBR texture contract:
 - Round-trip serialization tests unchanged (no new fields expected) plus visual verification of emission before/after migration.
 - Documentation updated; conversion regression tests pass.
 
-## Step 9 — Energy-conserving clearcoat lobe (planned)
+## Step 9 — Energy-conserving clearcoat lobe (implemented)
 
 ### Scope
 
@@ -334,7 +334,7 @@ Add the clearcoat lobe, the highest-value missing material feature for pinball (
 - Harness validation of energy conservation with clearcoat at 0 and 1 across base roughness/metallic.
 - Authoring UI coverage and serialization round-trips in both formats.
 
-## Step 10 — PBR ball shading (planned)
+## Step 10 — PBR ball shading (implemented)
 
 ### Scope
 
@@ -414,3 +414,9 @@ Items validated as valuable but deferred behind the steps above, to be re-priori
 - 2026-12-27: initial play-session bakes moved into the final PREPARING startup step after script initialization/session suspension, with loading-frame pumping for GPU progress, startup progress feedback, a render-stall fallback, and end-to-end regression coverage that the bake is already complete when gameplay frames begin.
 - 2026-12-28: Forward+ PBR light packing extended to carry authored emitter radius, and direct specular changed to representative-point spherical-area evaluation with energy normalization and partial-emitter horizon handling.
 - 2027-01-01: PBR renderer audited against Godot 4.5 Forward+ shading; evolution roadmap (steps 5-13) added from the audit findings.
+- 2027-01-01: step 5 implemented: independent CPU reference integrator and numerical conformance harness (tests/misc/test-pbr-reference.cpp), shading term isolation bitmask, sphere-matrix render harness with white furnace/striped environment/isolation scenarios (tests/render/test-pbr-conformance.cpp). The harness immediately caught two production defects, fixed ahead of the shading steps: the DFG LUT visibility integration missed its 1/NoV factor (grazing indirect specular far too dark, max error 0.889 dropping to 0.013 after the fix), and the Fdez-Aguera multiscatter composition missed its Ems factor (directional specular albedo up to 1.8, creating up to 80% energy at rough grazing angles). Recorded baselines of the pre-fix implementation: power-cosine prefilter chain mean relative error against the brute force GGX reference 3.5%/13.6%/30%/52% at roughness 0.125/0.25/0.5/0.75.
+- 2027-01-01: step 6 implemented: parallel GGX importance-sampled environment prefilter chain (Monte Carlo half-vector sampling, deterministic Hammersley sequence with per-texel Cranley-Patterson rotation) bound as tex_pbr_env in the PBR shader and the HiZ SSR fallback; the legacy power-cosine chain is retained for the legacy materials it also serves (a deviation from the planned replacement, forced by the dual use of tex_env). Validated against the reference convolution: mean relative error 3-6% across roughness, an order of magnitude below the power-cosine baseline at high roughness; uniform environments preserved exactly. The roughness-to-mip mapping stays the linear roughness * log2(height) lookup, now correct by construction since level k is convolved for exactly the roughness the lookup reads at it.
+- 2027-01-01: step 7 implemented: diffuse energy allocation separated from occlusion visibility (kd from the unoccluded directional specular albedo, ending a measured transfer of up to 97% of the specular energy into the diffuse lobe at grazing occluded angles); energy-aware colored F90 saturate(dot(F0, 16.5)) adopted in direct and indirect Fresnel; direct specular carries the Kulla-Conty/Turquin view-independent multiscatter renormalization read from the DFG LUT; specular AA variance budget capped at 0.25 in alpha2 space with a scale knob, the within-texel storage shortening correction documented as not separable without texture size plumbing. Diffuse model decision: Lambert + Fresnel coupling kept — Burley's grazing retro-reflection benefits rough dielectrics of a kind rare in the pinball material range (mostly smooth plastics and metals), and the existing (1 - F) diffuse attenuation already approximates the same physical coupling; adoption requires evidence on converted tables, none was found compelling in the harness review. Validated by the numerical energy consistency harness: directional specular albedo below 1 over the full parameter grid, white furnace conserved exactly. Render verification on the conformance table pending the harness run.
+- 2027-01-01: step 8 implemented: emission textures bound as sRGB authored (they were force-bound as linear data while the material emission color is sRGB, rendering emission maps overbright wherever used; no released content affected, the slot being new with the PBR material type of this branch). The authoring contract is documented in docs/PBR Materials.md — base color and emission sRGB, normal and ORM linear data, ORM alpha as the thin-surface transmission mask (documented VPX extension over glTF, kept for its per-texel authoring) — with per-slot encoding tooltips in the live editor. The conversion tool needed no alignment, not authoring textures.
+- 2027-01-01: step 9 implemented: energy-conserving clearcoat. Two serialized fields (amount, roughness) in both file formats with round-trip coverage, authored in the material editor. The shading layers a dielectric coat lobe (F0 fixed at 0.04) over the base, attenuating the base by the coat directional albedo instead of adding on top — improving on the reference implementation's known non-conservation. The coat has its own GGX roughness path end to end: direct lobe, prefiltered environment LOD, DFG split-sum entries. The numerical harness validates the layering algebra (composite directional albedo conserving, zero amount exactly reproducing the base shading).
+- 2027-01-01: step 10 implemented: the ball joins the coherent PBR lighting model. Compatibility mapping of the existing authoring: polished chrome steel (metallic, the ball color tinting the reflection — matching the legacy reflection multiplied by the ball color), fixed roughness 0.25 reproducing the legacy Blinn-Phong power of 512, decal scratches widening the lobe instead of the legacy flat reflection reduction. Direct lighting shares the Forward+ clustered light grid with the GGX representative-point evaluation of the scene parts (no baked visibility — balls are dynamic — no transmission, no clearcoat); the reflection radiance (authored reflection map blended with the playfield probe, the ball's established reflection receiver role) is weighted by the split-sum directional albedo with the Fdez-Aguera multiscatter composition, replacing the legacy flat multiply (no view dependence, no energy normalization). The legacy light-array path is kept as the fallback when the PBR pipeline is disabled. Deliberately not done: ball shading does not yet read the Hi-Z reflection chain (the playfield probe already covers the local reflection role); diffuse indirect transport awaits step 12. Visual review pending: render harness execution requires an interactive display session, unavailable in the implementation environment.
