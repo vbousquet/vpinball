@@ -152,9 +152,9 @@ vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const 
 // Specular weight W from the split-sum approximation with Fdez-Aguera multiscattering compensation
 // and Lagarde's specular occlusion. Also evaluates the envmap specular lobe.
 #ifdef STEREO
-vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, const float v_eye, out vec3 envSpec)
+vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, const float v_eye, out vec3 envSpec, out vec3 energyW)
 #else
-vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, out vec3 envSpec)
+vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, out vec3 envSpec, out vec3 energyW)
 #endif
 {
    const float NdotV = saturate(dot(N, V));
@@ -170,6 +170,7 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
    const vec3 R = mul(vec4(reflect(-V, N), 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
    const float lod = roughness * log2(fenvEmissionScale_TexWidth.y);
    envSpec = texture2DLod(tex_pbr_env, ray_to_equirectangular_uv(R), lod).xyz * fenvEmissionScale_TexWidth.x;
+   energyW = Fss + Fms; // Unoccluded specular energy: the diffuse energy allocation must not grow with occlusion
    return (Fss + Fms) * SO;
 }
 
@@ -397,10 +398,11 @@ void main() {
 
    // Indirect specular weight and envmap radiance
    vec3 envSpec;
+   vec3 specEnergyW = vec3_splat(0.0);
    #ifdef STEREO
-      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, v_eye, envSpec);
+      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, v_eye, envSpec, specEnergyW);
    #else
-      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, envSpec);
+      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, envSpec, specEnergyW);
    #endif
    vec3 color = vec3_splat(0.0);
    vec3 spec = vec3_splat(0.0);
@@ -413,7 +415,7 @@ void main() {
    }
    else
    {
-      const vec3 kd = saturate(vec3_splat(1.0) - W);
+      const vec3 kd = saturate(vec3_splat(1.0) - specEnergyW);
       const vec3 wN = mul(vec4(N, 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)
       const vec3 wNg = mul(vec4(Ng, 0.0), mView).xyz;
       // Analytic occlusion of the environment by the balls: exact horizon-clipped cap occlusion for
