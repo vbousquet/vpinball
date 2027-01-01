@@ -29,10 +29,12 @@ SAMPLER2DSTEREO(tex_normals,    6);  // Depth prepass color attachment: xy = sha
 SAMPLER2DSTEREO(tex_ssr_attrib, 11); // Depth prepass attribute attachment: x = roughness, y = reflection strength
 SAMPLER2DSTEREO(tex_ssr_hiz,    12); // HiZ min depth pyramid
 SAMPLER2DSTEREO(tex_ssr_color,  13); // Roughness prefiltered lit scene color pyramid
-SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (fallback content of occluded/off screen rays)
+SAMPLER2DSTEREO(tex_ssr_probe,  10); // Playfield reflection probe mip chain (primary content of the playfield plane reflections)
+SAMPLER2D(tex_env,                  1); // Environment map mip chain (final fallback of the reflection rays)
 SAMPLER2D(tex_ssr_ppr,          15); // Pixel-projected reflection payload tables (4 planes x eyes, packed in a 2d grid)
 
-uniform vec4 u_ssrProbeParams; // x = probe valid flag (rendered and chained this frame)
+uniform vec4 u_ssrProbeParams; // x = probe valid flag (rendered and chained this frame), z = environment fallback toggle
+uniform vec4 fenvEmissionScale_TexWidth; // x = environment emission scale, y = environment map height
 uniform vec4 u_pprParams; // x = table width, y = table height, z = plane distance tolerance, w = glass height
 #ifdef STEREO
    uniform mat4 u_pprMatViewInv[2];
@@ -245,39 +247,19 @@ void main()
 
    const vec2 sampleUV = saturate(hit.xy);
    const vec3 hitRad = texStereoLod(tex_ssr_color, sampleUV, colorLod).rgb;
-   // Fallback radiance of the rays whose correct content is off screen or occluded: the mirrored probe
-   // image of the playfield plane, reindexed for the receivers of every reflective surface. The probe is
-   // rendered from the mirrored camera with the regular view projection, so the reflection of a receiver
-   // on the plane projects to its own screen position. For off plane receivers the sample is reindexed to
-   // the projection of the point where the reflection ray intersects the plane: the plane is invariant
-   // under the mirroring so its points project identically in both views, and most of the reflected
-   // content of a pinball table lies close to it. Rays tilting away from the plane are sampled far along
-   // the direction instead, treating the probe as a distant environment image: their content is the upper
-   // table structures, distant enough for the parallax error to be small. The reindexing is approximate
-   // for near field content (the probe is a pinhole image tied to the plane viewpoint, not a receiver
-   // centered environment map) but a continuous approximate baseline is perceptually preferable to the
-   // alternation of hits and black misses: binary covered/uncovered coverage at pixel frequency is the
-   // curved surface moire, and where no hit exists the reflection of the upper table imaged by the probe
-   // is the physically correct answer for the glossy plastics arching over the playfield.
+   // Final fallback of the reflection chain: the environment lighting, sampled in the reflection
+   // direction at the roughness filtered mip. This is the same content the base shading integrates for
+   // its indirect specular, continuous everywhere by construction: a continuous approximate baseline is
+   // perceptually preferable to the alternation of hits and black misses, binary covered/uncovered
+   // coverage at pixel frequency being the curved surface moire
    vec3 fallbackRad = vec3(0.0, 0.0, 0.0);
-   bool probeValid = false;
-   if (u_ssrProbeParams.x > 0.5)
+   bool envValid = false;
+   if (u_ssrProbeParams.z > 0.5)
    {
-      // Playfield plane in view space: the world plane coefficients transform by the inverse transpose
-      // of the point transform, which for the world-from-view matrix is the vector matrix product
-      const vec4 planeV = mul(vec4(0.0, 0.0, 1.0, 0.0), mPprViewInv);
-      const float planeDenom = dot(planeV, vec4(R, 0.0));
-      float tProbe = 10000.0; // No plane intersection ahead: sample far along the direction (vanishing point)
-      if (abs(planeDenom) > 0.000001)
-      {
-         const float tPlane = -dot(planeV, vec4(posV, 1.0)) / planeDenom;
-         if ((tPlane > 0.0) && (tPlane < tProbe))
-            tProbe = tPlane;
-      }
-      const vec3 probeUvz = ssrViewToUvZ(posV + R * tProbe SSR_EYE_ARG);
-      probeValid = all(greaterThanEqual(probeUvz.xy, vec2_splat(0.0))) && all(lessThanEqual(probeUvz.xy, vec2_splat(1.0)));
-      if (probeValid)
-         fallbackRad = texStereoLod(tex_ssr_probe, probeUvz.xy, colorLod).rgb;
+      const vec3 wR = mul(mPprViewInv, vec4(R, 0.0)).xyz; // Rotation only (rigid transform)
+      const float envLod = clampedRoughness * log2(fenvEmissionScale_TexWidth.y);
+      fallbackRad = texture2DLod(tex_env, ray_to_equirectangular_uv(normalize(wR)), envLod).rgb * fenvEmissionScale_TexWidth.x;
+      envValid = true;
    }
    const vec3 radiance = mix(fallbackRad, hitRad, quality);
 
@@ -286,7 +268,7 @@ void main()
       // Debug visualization of the reflection sources, the channels mixing with the same weights as
       // the radiance composition: green = exact planar reflection (pixel projected, olive when dilation
       // filled rather than direct scatter), blue = marched
-      // screen space hit, magenta = probe fallback, yellow = the march converged but the
+      // screen space hit, magenta = environment fallback, yellow = the march converged but the
       // hit was rejected (thickness or screen edge), brown = the reflection direction tilts backward
       // behind the camera (content unresolvable in screen space), orange = the march left the screen,
       // red = the march exhausted its iteration budget without converging (parallel racing), white =
@@ -294,8 +276,8 @@ void main()
       const float marchW = quality;
       const float fallbackW = 1.0 - quality;
       vec3 fallbackColor;
-      if ((u_ssrProbeParams.x > 0.5) && probeValid)
-         fallbackColor = vec3(1.0, 0.0, 1.0); // Probe fallback (any reflective surface)
+      if (envValid)
+         fallbackColor = vec3(1.0, 0.0, 1.0); // Environment fallback
       else if (R.z > 0.0001)
          fallbackColor = vec3(0.5, 0.25, 0.05); // Reflection direction tilting backward behind the camera
       else if (hit.w > 0.0)

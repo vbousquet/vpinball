@@ -103,7 +103,7 @@ void RendererInspectionModal::Render()
       }
       if (m_passSelection >= 100 + static_cast<int>(m_editor.m_table->m_vrenderprobe.size()))
          m_passSelection = IF_FPS;
-      ImGui::Checkbox("SSR probe fallback of uncovered rays", &m_editor.m_player->m_ssrProbeFallback);
+      ImGui::Checkbox("SSR environment fallback of uncovered rays", &m_editor.m_player->m_ssrEnvFallback);
       if (m_passSelection < 100)
          m_editor.m_player->m_infoMode = (InfoMode)m_passSelection;
       else

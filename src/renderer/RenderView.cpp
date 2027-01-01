@@ -1764,7 +1764,10 @@ RenderTarget* RenderView::ApplyHiZScreenSpaceReflection(RenderTarget* renderedRT
    rd->m_FBShader->SetMatrix(ShaderUniform::u_pprMatViewInv, &pprMat[2], nEyes);
    rd->m_FBShader->SetVector(
       ShaderUniform::u_pprParams, r->m_table->m_right, r->m_table->m_bottom, 5.f /* plane distance tolerance */, max(r->m_table->m_glassBottomHeight, r->m_table->m_glassTopHeight));
-   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, (probeRT != nullptr) && g_pplayer->m_ssrProbeFallback ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::u_ssrProbeParams, probeRT != nullptr ? 1.f : 0.f, g_pplayer->GetInfoMode() == IF_SSR_DEBUG ? 1.f : 0.f, g_pplayer->m_ssrEnvFallback ? 1.f : 0.f, 0.f);
+   rd->m_FBShader->SetTexture(ShaderUniform::tex_env, r->m_envSampler);
+   const vec4 ssrEnvScale(r->m_table->m_envEmissionScale * r->m_sceneLighting.GetGlobalEmissionScale(), (float)(r->m_envSampler ? r->m_envSampler->GetHeight() : 1), 0.f, 0.f);
+   rd->m_FBShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &ssrEnvScale);
    const float maxMipLevel = (float)(int)floor(log2((double)max(width, height)));
    rd->m_FBShader->SetVector(ShaderUniform::u_ssrHizParams, 750.f /* max ray distance: the reflected content is mostly the distant table interior */, 4.f /* thickness */,
       0.f, maxMipLevel);
