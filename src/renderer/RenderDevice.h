@@ -303,6 +303,9 @@ public:
 
    // PBR (Forward+) rendering state (BGFX only)
    bool m_pbrActive = false; // True when PBR materials are shaded through the dedicated PBR path (Player_PBR setting && supported backend)
+   // Diagnostic shading term isolation bitmask (conformance test harness): bit 0 direct diffuse, bit 1 direct specular,
+   // bit 2 indirect diffuse, bit 3 indirect specular, bit 4 emission. All bits set is the production shading.
+   unsigned int m_pbrShadingMask = 0x1F;
    std::shared_ptr<Sampler> m_pbrDFG; // GGX split-sum DFG LUT (tex_pbr_dfg)
    std::shared_ptr<Sampler> m_pbrLightList; // Packed PBR light list (tex_pbr_lights): light records + cluster grid + index list
 #if defined(ENABLE_BGFX)

@@ -987,7 +987,7 @@ void Shader::SetTechniqueMaterial(
       SetTexture(ShaderUniform::tex_base_normalmap, pbrMaps->normalMap, true);
       SetTexture(ShaderUniform::tex_pbr_orm, pbrMaps->ormMap, true);
       SetTexture(ShaderUniform::tex_pbr_emission, pbrMaps->emissionMap, true);
-      SetVector(ShaderUniform::pbrFactors, mat.m_fMetallic, mat.m_fOcclusion, mat.m_fRoughness, 0.f);
+      SetVector(ShaderUniform::pbrFactors, mat.m_fMetallic, mat.m_fOcclusion, mat.m_fRoughness, static_cast<float>(m_renderDevice->m_pbrShadingMask));
       const vec4 emission = convertColor(mat.m_cEmission, mat.m_fEmissionIntensity);
       SetVector(ShaderUniform::pbrEmission, &emission);
       // PBR materials use the (legacy) wrap lighting as their thin surface transmission (backlit translucency)

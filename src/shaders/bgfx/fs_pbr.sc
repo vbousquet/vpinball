@@ -92,6 +92,8 @@ uniform vec4 pbrFactors;
 #define pbrMetallicFactor  (pbrFactors.x)
 #define pbrOcclusionFactor (pbrFactors.y)
 #define pbrRoughnessFactor (pbrFactors.z)
+// w: diagnostic shading term isolation bitmask (conformance test harness, 31 = full shading)
+#define pbrShadingMask (pbrFactors.w)
 
 uniform vec4 pbrEmission; // rgb: emission color, w: emission intensity
 uniform vec4 pbrMapFlags; // x: ORM map bound, y: emission map bound, z: thin surface transmission (material wrap lighting)
@@ -385,6 +387,13 @@ void main() {
    const vec3 albedo = base.rgb;
    const vec3 F0 = mix(vec3_splat(0.04), albedo, metallic);
    const vec3 diffuse = albedo * (1.0 - metallic);
+   // Diagnostic shading term isolation bits (pbrShadingMask): conformance harness evaluation modes, all set in production
+   float pbrMaskBits = pbrShadingMask;
+   const float maskEmission = step(16.0, pbrMaskBits); pbrMaskBits -= maskEmission * 16.0;
+   const float maskIBLSpec  = step(8.0, pbrMaskBits);  pbrMaskBits -= maskIBLSpec * 8.0;
+   const float maskIBLDiff  = step(4.0, pbrMaskBits);  pbrMaskBits -= maskIBLDiff * 4.0;
+   const float maskDirSpec  = step(2.0, pbrMaskBits);  pbrMaskBits -= maskDirSpec * 2.0;
+   const float maskDirDiff  = step(1.0, pbrMaskBits);
 
    // Indirect specular weight and envmap radiance
    vec3 envSpec;
@@ -413,20 +422,20 @@ void main() {
       const vec3 wR = mul(vec4(reflect(-V, N), 0.0), mView).xyz;
       const vec2 ballEnv = get_ball_env_occlusion(v_tablePos, wNg, wR, roughness * (PI * 0.25));
       #ifdef STEREO
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG) * ballEnv.x;
+         color += maskIBLDiff * pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG) * ballEnv.x;
       #else
-         color += pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
+         color += maskIBLDiff * pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
       #endif
       // Opaque parts: when the HiZ reflection chain is active, the indirect specular is deferred to its resolve,
       // which evaluates the same split sum weighting against the chained radiance (local reflections, with the
       // environment as the final fallback). Transparent parts are not in the chain (no depth prepass coverage)
       // and keep their in-shader environment specular.
-      indirectSpecW = W * ballEnv.y;
+      indirectSpecW = maskIBLSpec * W * ballEnv.y;
       #ifdef TRANSPARENT
-         spec = W * envSpec * ballEnv.y;
+         spec = maskIBLSpec * W * envSpec * ballEnv.y;
       #else
          if (fenvEmissionScale_TexWidth.z == 0.0)
-            spec = W * envSpec * ballEnv.y;
+            spec = maskIBLSpec * W * envSpec * ballEnv.y;
       #endif
 
       // Forward+ clustered direct lighting (world space: the light grid is built over the table XY plane)
@@ -448,7 +457,7 @@ void main() {
                   bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11,
                   bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);
          #endif
-         color += pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission,
+         color += maskDirDiff * pbr_direct_light(wN, wNg, wV, v_tablePos, diffuse, F0, roughness, alpha, transmission,
             bakeLightWeight, bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11,
             bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11, directSpec);
       }
@@ -463,9 +472,9 @@ void main() {
       directSpec *= ballShadow;
    }
    #ifdef TRANSPARENT
-      spec += directSpec; // reflects at full strength on a see-through part, like the indirect specular
+      spec += maskDirSpec * directSpec; // reflects at full strength on a see-through part, like the indirect specular
    #else
-      color += directSpec;
+      color += maskDirSpec * directSpec;
    #endif
 
    // Emission
@@ -477,7 +486,7 @@ void main() {
       else
          emission *= texture2D(tex_pbr_emission, v_texcoord0).rgb;
    }
-   color += emission;
+   color += maskEmission * emission;
 
    color *= staticColor_Alpha.rgb;
    spec *= staticColor_Alpha.rgb;
