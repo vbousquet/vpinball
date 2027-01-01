@@ -1557,6 +1557,8 @@ TEST_CASE("VPZ partial pack export and import")
          mat->m_fOcclusion = 0.5f;
          mat->m_cEmission = RGB(10, 20, 30);
          mat->m_fEmissionIntensity = 1.75f;
+         mat->m_fClearcoat = 0.8f;
+         mat->m_fClearcoatRoughness = 0.23f;
       }
       const std::filesystem::path packPath = GetTmpDir() / "material-export.vpz";
       std::filesystem::remove_all(packPath, ec);
@@ -1578,6 +1580,8 @@ TEST_CASE("VPZ partial pack export and import")
          CHECK(mat->m_fOcclusion == doctest::Approx(0.5f));
          CHECK(mat->m_cEmission == RGB(10, 20, 30));
          CHECK(mat->m_fEmissionIntensity == doctest::Approx(1.75f));
+         CHECK(mat->m_fClearcoat == doctest::Approx(0.8f));
+         CHECK(mat->m_fClearcoatRoughness == doctest::Approx(0.23f));
       }
       reloaded->Release();
       std::filesystem::remove(packPath, ec);
@@ -1601,6 +1605,8 @@ TEST_CASE("VPZ partial pack export and import")
          CHECK(mat->m_fOcclusion == doctest::Approx(0.5f));
          CHECK(mat->m_cEmission == RGB(10, 20, 30));
          CHECK(mat->m_fEmissionIntensity == doctest::Approx(1.75f));
+         CHECK(mat->m_fClearcoat == doctest::Approx(0.8f));
+         CHECK(mat->m_fClearcoatRoughness == doctest::Approx(0.23f));
       }
       reloadedVpx->Release();
       std::filesystem::remove(vpxPath, ec);
