@@ -104,6 +104,7 @@ set(VPX_TEST_SOURCES
    tests/render/test-ppr-render.cpp
    tests/render/test-multiview-render.cpp
    tests/render/test-normalmap-render.cpp
+   tests/render/test-pbr-conformance.cpp
    tests/render/test-renderframe.cpp
    tests/render/test-table-switch.cpp
    tests/render/test-viewsetup.cpp
