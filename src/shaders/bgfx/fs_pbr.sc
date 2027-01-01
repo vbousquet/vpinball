@@ -159,11 +159,13 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
 {
    const float NdotV = saturate(dot(N, V));
    const vec2 dfg = texture2DLod(tex_pbr_dfg, vec2(NdotV, roughness), 0.0).xy;
-   const vec3 Fss = F0 * dfg.x + dfg.y;
+   // Energy aware Fresnel at grazing (Filament): dark metals do not reach white at 90 degrees, the LUT bias scales linearly
+   const float f90 = saturate(dot(F0, vec3_splat(16.5)));
+   const vec3 Fss = F0 * dfg.x + vec3_splat(f90) * dfg.y;
    // Fdez-Aguera multiscattering compensation
    const float Ess = dfg.x + dfg.y;
    const float Ems = 1.0 - Ess;
-   const vec3 Favg = F0 + (vec3_splat(1.0) - F0) * (1.0 / 21.0);
+   const vec3 Favg = F0 + (vec3_splat(f90) - F0) * (1.0 / 21.0);
    const vec3 Fms = Ems * Fss * Favg / (vec3_splat(1.0) - Ems * Favg); // carries the Ems factor of the canonical composition FssEss + FmsEms
    // Lagarde's specular occlusion
    const float SO = saturate(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
@@ -214,6 +216,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
    const float a = roughness * roughness;
    const float a2 = a * a;
    const float NdotV = saturate(dot(wN, wV));
+   const float f90 = saturate(dot(F0, vec3_splat(16.5)));
    vec3 acc = vec3_splat(0.0);
    for (int i = 0; i < count; i++)
    {
@@ -238,7 +241,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       // This preserves the authored emitter size instead of collapsing every bulb to a circular point highlight.
       const vec3 hDiffuse = normalize(l + wV);
       const float VdotHDiffuse = saturate(dot(wV, hDiffuse));
-      const vec3 FDiffuse = F0 + (vec3_splat(1.0) - F0) * pow(1.0 - VdotHDiffuse, 5.0);
+      const vec3 FDiffuse = F0 + (vec3_splat(f90) - F0) * pow(1.0 - VdotHDiffuse, 5.0);
       const vec3 R = reflect(-wV, wN);
       const vec3 centerToRay = dot(dl, R) * R - dl;
       const float closestScale = saturate(lShape.x / max(length(centerToRay), 1e-5));
@@ -267,7 +270,7 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       const float sphereEnergy = a2 / max(widenedA2, 1e-6);
       const float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
       const float D = sphereEnergy * a2 / (PI * denom * denom);
-      const vec3 F = F0 + (vec3_splat(1.0) - F0) * pow(1.0 - VdotH, 5.0);
+      const vec3 F = F0 + (vec3_splat(f90) - F0) * pow(1.0 - VdotH, 5.0);
       const float gv = NdotLSpec * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
       const float gl = NdotV * sqrt(NdotLSpec * NdotLSpec * (1.0 - a2) + a2);
       const float G = 0.5 / max(gv + gl, 1e-6);
