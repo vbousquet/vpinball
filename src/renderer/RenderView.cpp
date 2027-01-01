@@ -55,14 +55,7 @@ void RenderView::SetupTargets(const int width, const int height, const SurfaceTy
    // BGFX handles MSAA internally and provides the resolved texture directly, so just create one render target for the back buffer.
    // When the HiZ reflection chain may activate, the back buffer carries a second color attachment where the PBR shading
    // writes the per pixel indirect specular weighting, resolved by the chain (split sum evaluation of the chained radiance)
-   bool withSpecSideband = m_renderer->m_table->m_enableSSR && m_renderer->m_table->m_SSRScale > 0.f;
-   if (!withSpecSideband)
-      for (const RenderProbe* probe : m_renderer->m_table->m_vrenderprobe)
-         if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
-         {
-            withSpecSideband = true;
-            break;
-         }
+   const bool withSpecSideband = HasHiZSSRAuthoring();
    m_pOffscreenBackBufferTexture1 = new RenderTarget(rd, rtType, "BackBuffer1"s, width, height, format, true, nMSAASamples, "Fatal Error: unable to create offscreen back buffer", nullptr, false, withSpecSideband);
 #else
    // MSAA render target which is resolved to the non MSAA render target
@@ -229,8 +222,13 @@ void RenderView::ResizeRenderTargets()
    if (m_pOffscreenMSAABackBufferTexture)
       m_pOffscreenMSAABackBufferTexture = new RenderTarget(rd, rtType, "MSAABackBuffer"s, renderWidthAA, renderHeightAA, renderFormat, true,
          m_pOffscreenMSAABackBufferTexture->GetMSAASamples(), "Fatal Error: unable to create MSAA render buffer!");
-   m_pOffscreenBackBufferTexture1
-      = new RenderTarget(rd, rtType, "BackBuffer1"s, renderWidthAA, renderHeightAA, renderFormat, true, previous->GetMSAASamples(), "Fatal Error: unable to create offscreen back buffer");
+#ifdef ENABLE_BGFX
+   const bool withSpecSideband = HasHiZSSRAuthoring();
+#else
+   const bool withSpecSideband = false;
+#endif
+   m_pOffscreenBackBufferTexture1 = new RenderTarget(rd, rtType, "BackBuffer1"s, renderWidthAA, renderHeightAA, renderFormat, true, previous->GetMSAASamples(),
+      "Fatal Error: unable to create offscreen back buffer", nullptr, false, withSpecSideband);
    m_pOffscreenBackBufferTexture2 = m_pOffscreenBackBufferTexture1->Duplicate("BackBuffer2"s, false);
    m_pBloomBufferTexture
       = new RenderTarget(rd, rtType, "BloomBuffer1"s, max(1, m_renderWidth / 4), max(1, m_renderHeight / 4), renderFormat, false, 1, "Fatal Error: unable to create bloom buffer!");
@@ -1564,16 +1562,19 @@ bool RenderView::IsUsingHiZSSR() const
    if (m_hiZSSRCheckFrame == frame)
       return m_hiZSSRCheckResult;
    m_hiZSSRCheckFrame = frame;
-   bool active = r->m_table->m_enableSSR && r->m_table->m_SSRScale > 0.f;
-   if (!active)
-      for (const RenderProbe* probe : r->m_table->m_vrenderprobe)
-         if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
-         {
-            active = true;
-            break;
-         }
-   m_hiZSSRCheckResult = active;
-   return active;
+   m_hiZSSRCheckResult = HasHiZSSRAuthoring();
+   return m_hiZSSRCheckResult;
+}
+
+bool RenderView::HasHiZSSRAuthoring() const
+{
+   Renderer* const r = m_renderer;
+   if (r->m_table->m_enableSSR && r->m_table->m_SSRScale > 0.f)
+      return true;
+   for (const RenderProbe* probe : r->m_table->m_vrenderprobe)
+      if (probe->GetType() == RenderProbe::PLANE_REFLECTION && probe->GetReflectionMode() != RenderProbe::REFL_NONE)
+         return true;
+   return false;
 }
 
 void RenderView::ReleaseHiZSSRResources()
@@ -2893,9 +2894,13 @@ void RenderView::Render()
 
    // Indirect specular ownership: when the HiZ reflection chain is active for this view, PBR shading defers
    // the indirect specular lobe to the chain resolve (written in the specular sideband attachment), otherwise
-   // shading keeps applying its environment specular directly
+   // shading keeps applying its environment specular directly. The deferral is gated on the structural
+   // presence of the sideband: a view created before the authoring activation (live editing) keeps the
+   // in-shader specular until its targets are recreated, the chain staying inactive for it
+   m_deferSpecularToSSR = IsUsingHiZSSR() && (GetBackBufferTexture()->GetColorSampler2() != nullptr);
    {
-      const vec4 envEmissionScale_TexWidth(r->m_table->m_envEmissionScale * r->m_sceneLighting.GetGlobalEmissionScale(), static_cast<float>(r->m_envSampler->GetHeight()), IsUsingHiZSSR() ? 1.f : 0.f, 0.f);
+      const vec4 envEmissionScale_TexWidth(
+         r->m_table->m_envEmissionScale * r->m_sceneLighting.GetGlobalEmissionScale(), static_cast<float>(r->m_envSampler->GetHeight()), m_deferSpecularToSSR ? 1.f : 0.f, 0.f);
       rd->m_basicShader->SetVector(ShaderUniform::fenvEmissionScale_TexWidth, &envEmissionScale_TexWidth);
    }
 
@@ -2966,7 +2971,7 @@ void RenderView::Render()
    // Add screen space reflections: the deterministic HiZ pipeline fully replaces the legacy additive
    // smear on the BGFX backend (the legacy path remains for the other backends and mirror views)
 #if defined(ENABLE_BGFX)
-   if (IsUsingHiZSSR())
+   if (m_deferSpecularToSSR)
       renderedRT = ApplyHiZScreenSpaceReflection(renderedRT);
    else
 #endif

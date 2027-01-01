@@ -200,6 +200,7 @@ public:
    RenderTarget* GetReflectionBufferTexture();
 #if defined(ENABLE_BGFX)
    bool IsUsingHiZSSR() const; // True when the stochastic HiZ screen space reflection pipeline replaces the legacy additive SSR (BGFX only)
+   bool HasHiZSSRAuthoring() const; // True when the table authoring may activate the HiZ reflection chain (global SSR authoring or planar reflection probes)
 #endif
 
    RenderTarget* GetMotionBlurBufferTexture();
@@ -288,6 +289,7 @@ private:
    int m_ssrAccumWrite = 0; // Ping pong slot written this frame
    int m_ssrAccumFrames = 0; // Frames accumulated since the accumulation chain was (re)created (convergence tracking)
    mutable uint32_t m_hiZSSRCheckFrame = 0xFFFFFFFF; // Frame index of the last IsUsingHiZSSR evaluation
+   bool m_deferSpecularToSSR = false; // The HiZ chain is active and structurally able to resolve the deferred indirect specular of this view
    mutable bool m_hiZSSRCheckResult = false;
 
    // Pixel-projected reflection entry tables (planar reflectors of the playfield): depth competition (atomics,
