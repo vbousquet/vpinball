@@ -164,7 +164,7 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
    const float Ess = dfg.x + dfg.y;
    const float Ems = 1.0 - Ess;
    const vec3 Favg = F0 + (vec3_splat(1.0) - F0) * (1.0 / 21.0);
-   const vec3 Fms = Fss * Favg / (vec3_splat(1.0) - Ems * Favg);
+   const vec3 Fms = Ems * Fss * Favg / (vec3_splat(1.0) - Ems * Favg); // carries the Ems factor of the canonical composition FssEss + FmsEms
    // Lagarde's specular occlusion
    const float SO = saturate(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
    const vec3 R = mul(vec4(reflect(-V, N), 0.0), mView).xyz; // trafo back to world (orthonormal, no renormalize needed)

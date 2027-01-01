@@ -410,3 +410,59 @@ TEST_CASE("PBR environment GGX chain conformance")
       }
    }
 }
+
+// Energy consistency of the shading weighting algebra itself (step 7 of the new renderer plan), evaluated on the
+// exact formulas of fs_pbr.sc. The occluded specular energy is genuinely lost to occlusion (never created), so a
+// uniform white furnace must never be exceeded, whatever the occlusion, roughness or material; and the
+// multiscatter-compensated directional specular albedo energyW must stay below 1 per channel, or the Fresnel/Fms
+// algebra itself creates energy. Before step 7 the diffuse allocation kd derived from the occluded weight W,
+// transferring the occluded specular energy into the diffuse lobe: a metal at full specular occlusion shaded as a
+// diffuse surface. The test reports the magnitude of the misallocation the separation removes.
+TEST_CASE("PBR shading weighting energy consistency")
+{
+   const auto lut = Renderer::BuildPBRDFGLUT();
+   REQUIRE(lut != nullptr);
+   const unsigned int size = lut->width();
+   const auto dfgAt = [&lut, size](const float NoV, const float roughness, float& x, float& y)
+   {
+      const unsigned int xi = min(size - 1, static_cast<unsigned int>(roughness * size));
+      const unsigned int yi = min(size - 1, static_cast<unsigned int>(NoV * size));
+      const float* const row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(lut->datac()) + static_cast<size_t>(yi) * lut->pitch());
+      x = row[xi * 4];
+      y = row[xi * 4 + 1];
+   };
+   double worstEnergyW = 0., worstFurnace = 0., worstMisallocation = 0.;
+   // Dielectric, mid metal and near-white metal F0, all achromatic for the per-channel worst case
+   for (const float F0 : { 0.04f, 0.5f, 0.9f })
+      for (const float roughness : { 0.05f, 0.3f, 0.7f, 1.0f })
+         for (const float NoV : { 0.05f, 0.3f, 0.7f, 1.0f })
+            for (const float ao : { 1.0f, 0.5f, 0.1f })
+            {
+               float x, y;
+               dfgAt(NoV, roughness, x, y);
+               // fs_pbr.sc: energy aware colored F90 (Filament), Fdez-Aguera multiscatter, Lagarde occlusion
+               const float f90 = min(1.f, F0 * 3.f * 16.5f); // saturate(dot(F0vec3, splat(16.5))): plain sum, 1 for all but the darkest metals
+               const float Fss = F0 * x + f90 * y;
+               const float Ess = x + y;
+               const float Ems = 1.f - Ess;
+               const float Favg = F0 + (f90 - F0) * (1.f / 21.f);
+               const float Fms = Ems * Fss * Favg / (1.f - Ems * Favg); // canonical composition carries the Ems factor
+               const float energyW = Fss + Fms;
+               const float SO = min(1.f, max(0.f, powf(NoV + ao, exp2f(-16.f * roughness - 1.f)) - 1.f + ao));
+               const float W = energyW * SO;
+               worstEnergyW = max(worstEnergyW, static_cast<double>(energyW));
+               // Uniform white furnace, white albedo: specular return plus diffuse allocation, never above the incident energy
+               const float kd = max(0.f, 1.f - energyW);
+               worstFurnace = max(worstFurnace, static_cast<double>(W + kd));
+               // The pre-step-7 coupling derived kd from the occluded W: the diffuse lobe grew by the occluded specular
+               // energy. Reported as documentation of the defect magnitude the separation removes (worst at grazing, occluded).
+               const float kdOld = max(0.f, 1.f - W);
+               worstMisallocation = max(worstMisallocation, static_cast<double>(fabsf(kdOld - kd)));
+            }
+   MESSAGE("worst directional specular albedo energyW = ", worstEnergyW, " (must stay below 1)");
+   MESSAGE("worst white furnace response = ", worstFurnace, " (must stay below 1)");
+   MESSAGE("worst diffuse allocation transfer of the pre-step-7 occlusion coupling = ", worstMisallocation);
+   CHECK(worstEnergyW <= 1.0 + 1e-3);
+   CHECK(worstFurnace <= 1.0 + 1e-3);
+   CHECK(worstMisallocation > 0.05); // The defect was real and significant: documents why the separation matters
+}
