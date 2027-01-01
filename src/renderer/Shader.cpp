@@ -985,9 +985,11 @@ void Shader::SetTechniqueMaterial(
       const bool textured = tech != ShaderTechnique::basic_without_texture && tech != ShaderTechnique::basic_without_texture_bake;
       const bool bake = tech == ShaderTechnique::basic_with_texture_bake || tech == ShaderTechnique::basic_with_texture_at_bake || tech == ShaderTechnique::basic_without_texture_bake;
       SetVector(ShaderUniform::u_basic_shade_mode, 0.f, (pbrMaps->normalMap != nullptr) ? 1.f : 0.f, 0.f, ShaderState::m_disableMipmaps ? 1.f : 0.f);
+      // Texture color space contract: normal and ORM maps are linear data textures, base color and emission
+      // are sRGB authored (glTF compatible), decoded by the sampler.
       SetTexture(ShaderUniform::tex_base_normalmap, pbrMaps->normalMap, true);
       SetTexture(ShaderUniform::tex_pbr_orm, pbrMaps->ormMap, true);
-      SetTexture(ShaderUniform::tex_pbr_emission, pbrMaps->emissionMap, true);
+      SetTexture(ShaderUniform::tex_pbr_emission, pbrMaps->emissionMap, false);
       SetVector(ShaderUniform::pbrFactors, mat.m_fMetallic, mat.m_fOcclusion, mat.m_fRoughness, static_cast<float>(m_renderDevice->m_pbrShadingMask));
       const vec4 emission = convertColor(mat.m_cEmission, mat.m_fEmissionIntensity);
       SetVector(ShaderUniform::pbrEmission, &emission);
