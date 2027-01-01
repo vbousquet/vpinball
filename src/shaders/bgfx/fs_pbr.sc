@@ -100,6 +100,7 @@ uniform vec4 pbrMapFlags; // x: ORM map bound, y: emission map bound, z: thin su
 #define hasORMMap      (pbrMapFlags.x != 0.0)
 #define hasEmissionMap (pbrMapFlags.y != 0.0)
 #define pbrTransmission (pbrMapFlags.z)
+#define pbrSpecAAVarianceScale (pbrMapFlags.w)
 
 uniform vec4 pbrLightGrid;  // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
 uniform vec4 pbrLightGrid2; // x: cell count y, y: light count
@@ -384,10 +385,17 @@ void main() {
    // (Kaplanyan/Filament-style geometric specular AA).
    const vec3 dNx = dFdx(N);
    const vec3 dNy = dFdy(N);
+   // Variance budget, reviewed in step 7 of the renderer plan: the texture estimator cannot separate the
+   // within-texel storage shortening of unnormalized normal maps from the filtering variance without a
+   // texture size the shader does not have, so the magnification overestimate of such content is bounded
+   // by capping the total added variance instead (0.25 in alpha2 space widens a mirror to at most roughness
+   // 0.5, far beyond any plausible footprint variance). pbrSpecAAVarianceScale is the authoring-free
+   // diagnostic/quality knob of the combined estimator.
    const float texVariance = max(1.0 - normalMapLen, 0.0);
    const float geoVariance = 0.15 * (dot(dNx, dNx) + dot(dNy, dNy));
+   const float addedVariance = min((texVariance + geoVariance) * pbrSpecAAVarianceScale, 0.25);
    const float alpha2 = roughness * roughness;
-   const float widenedAlpha = sqrt(alpha2 * alpha2 + texVariance + geoVariance);
+   const float widenedAlpha = sqrt(alpha2 * alpha2 + addedVariance);
    roughness = clamp(sqrt(widenedAlpha), 0.045, 1.0);
    // Geometric normal (no normal map), facing the viewer: it tells which side of the surface a direct light is on
    vec3 Ng = normalize(v_normal);
