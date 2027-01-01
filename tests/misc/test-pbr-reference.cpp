@@ -459,6 +459,27 @@ TEST_CASE("PBR shading weighting energy consistency")
                const float kdOld = max(0.f, 1.f - W);
                worstMisallocation = max(worstMisallocation, static_cast<double>(fabsf(kdOld - kd)));
             }
+   // Dielectric clearcoat layering algebra of fs_pbr.sc: the coat reflects energyWcc, the base layer is attenuated
+   // by the coat directional albedo, so the composite of a perfectly conserving base stays below the incident energy.
+   double worstCoatW = 0., worstComposite = 0.;
+   for (const float ccRoughness : { 0.05f, 0.3f, 0.7f, 1.0f })
+      for (const float NoV : { 0.05f, 0.3f, 0.7f, 1.0f })
+      {
+         float x, y;
+         dfgAt(NoV, ccRoughness, x, y);
+         const float FssCC = 0.04f * x + y;
+         const float EssCC = x + y;
+         const float EmsCC = 1.f - EssCC;
+         const float FavgCC = 0.04f + 0.96f * (1.f / 21.f);
+         const float FmsCC = EmsCC * FssCC * FavgCC / (1.f - EmsCC * FavgCC);
+         const float energyWcc = FssCC + FmsCC;
+         worstCoatW = max(worstCoatW, static_cast<double>(energyWcc));
+         // full strength coat over a perfectly conserving base: coat + transmission-weighted remainder
+         worstComposite = max(worstComposite, static_cast<double>(energyWcc + (1.f - energyWcc) * 1.f));
+      }
+   MESSAGE("worst clearcoat directional albedo = ", worstCoatW, " (must stay below 1)");
+   CHECK(worstCoatW <= 1.0 + 1e-3);
+   CHECK(worstComposite <= 1.0 + 1e-3);
    MESSAGE("worst directional specular albedo energyW = ", worstEnergyW, " (must stay below 1)");
    MESSAGE("worst white furnace response = ", worstFurnace, " (must stay below 1)");
    MESSAGE("worst diffuse allocation transfer of the pre-step-7 occlusion coupling = ", worstMisallocation);

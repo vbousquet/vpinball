@@ -385,6 +385,7 @@ ShaderUniformDef ShaderUniformDef::coreUniforms[static_cast<unsigned int>(Shader
    SHADER_UNIFORM(ShaderUniformType::Float4, pbrFactors, 1), // metallic/occlusion/roughness factors
    SHADER_UNIFORM(ShaderUniformType::Float4, pbrEmission, 1), // emission color + intensity
    SHADER_UNIFORM(ShaderUniformType::Float4, pbrMapFlags, 1), // bound map flags (ORM, emission) and thin surface transmission
+   SHADER_UNIFORM(ShaderUniformType::Float4, pbrClearcoat, 1), // x: clearcoat amount, y: clearcoat roughness
    SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid, 1), // xy: cluster grid origin (table pos), z: inverse cell size, w: cell count x
    SHADER_UNIFORM(ShaderUniformType::Float4, pbrLightGrid2, 1), // x: cell count y, y: light count
    SHADER_SAMPLER(tex_pbr_orm, 8, SamplerAddressMode::SA_REPEAT, SamplerAddressMode::SA_REPEAT, SamplerFilter::SF_TRILINEAR), // packed occlusion/roughness/metallic
@@ -995,6 +996,7 @@ void Shader::SetTechniqueMaterial(
       SetVector(ShaderUniform::pbrEmission, &emission);
       // PBR materials use the (legacy) wrap lighting as their thin surface transmission (backlit translucency)
       SetVector(ShaderUniform::pbrMapFlags, pbrMaps->ormMap != nullptr ? 1.f : 0.f, pbrMaps->emissionMap != nullptr ? 1.f : 0.f, saturate(mat.m_fWrapLighting), 1.f /* specular AA variance scale */);
+      SetVector(ShaderUniform::pbrClearcoat, mat.m_type == Material::MaterialType::PBR ? saturate(mat.m_fClearcoat) : 0.f, max(0.045f, mat.m_fClearcoatRoughness), 0.f, 0.f);
       if (pbrMaps->transparent)
       {
          // Transparent receivers are baked like any other part (transparency only means no depth

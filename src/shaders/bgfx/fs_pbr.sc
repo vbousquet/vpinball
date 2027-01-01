@@ -96,6 +96,9 @@ uniform vec4 pbrFactors;
 #define pbrShadingMask (pbrFactors.w)
 
 uniform vec4 pbrEmission; // rgb: emission color, w: emission intensity
+uniform vec4 pbrClearcoat; // x: clearcoat amount (dielectric coat, F0 0.04), y: clearcoat roughness
+#define pbrCcAmount (pbrClearcoat.x)
+#define pbrCcRoughness (pbrClearcoat.y)
 uniform vec4 pbrMapFlags; // x: ORM map bound, y: emission map bound, z: thin surface transmission (material wrap lighting)
 #define hasORMMap      (pbrMapFlags.x != 0.0)
 #define hasEmissionMap (pbrMapFlags.y != 0.0)
@@ -153,9 +156,9 @@ vec3 pbr_indirect_diffuse(const vec3 N, const vec3 albedo, const vec3 kd, const 
 // Specular weight W from the split-sum approximation with Fdez-Aguera multiscattering compensation
 // and Lagarde's specular occlusion. Also evaluates the envmap specular lobe.
 #ifdef STEREO
-vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, const float v_eye, out vec3 envSpec, out vec3 energyW)
+vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, const float v_eye, out vec3 envSpec, out vec3 energyW, out vec3 coatW, out vec3 coatEnvSpec, out vec3 coatEnergyW)
 #else
-vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, out vec3 envSpec, out vec3 energyW)
+vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float roughness, const float ao, out vec3 envSpec, out vec3 energyW, out vec3 coatW, out vec3 coatEnvSpec, out vec3 coatEnergyW)
 #endif
 {
    const float NdotV = saturate(dot(N, V));
@@ -174,6 +177,25 @@ vec3 pbr_specular_weight(const vec3 N, const vec3 V, const vec3 F0, const float 
    const float lod = roughness * log2(fenvEmissionScale_TexWidth.y);
    envSpec = texture2DLod(tex_pbr_env, ray_to_equirectangular_uv(R), lod).xyz * fenvEmissionScale_TexWidth.x;
    energyW = Fss + Fms; // Unoccluded specular energy: the diffuse energy allocation must not grow with occlusion
+   // Dielectric clearcoat lobe (F0 0.04): same split-sum structure with its own roughness LOD. The multiscatter
+   // compensation of the thin coat is negligible at this reflectance and the coat is not tinted, so the lobe is achromatic.
+   coatW = vec3_splat(0.0);
+   coatEnvSpec = vec3_splat(0.0);
+   coatEnergyW = vec3_splat(0.0);
+   BRANCH if (pbrCcAmount > 0.0)
+   {
+      const vec2 dfgCC = texture2DLod(tex_pbr_dfg, vec2(NdotV, pbrCcRoughness), 0.0).xy;
+      const float FssCC = 0.04 * dfgCC.x + dfgCC.y;
+      const float EssCC = dfgCC.x + dfgCC.y;
+      const float EmsCC = 1.0 - EssCC;
+      const float FavgCC = 0.04 + 0.96 * (1.0 / 21.0);
+      const float FmsCC = EmsCC * FssCC * FavgCC / (1.0 - EmsCC * FavgCC);
+      const float SOCC = saturate(pow(NdotV + ao, exp2(-16.0 * pbrCcRoughness - 1.0)) - 1.0 + ao);
+      const float lodCC = pbrCcRoughness * log2(fenvEmissionScale_TexWidth.y);
+      coatEnvSpec = texture2DLod(tex_pbr_env, ray_to_equirectangular_uv(R), lodCC).xyz * fenvEmissionScale_TexWidth.x;
+      coatW = vec3_splat(pbrCcAmount * (FssCC + FmsCC) * SOCC);
+      coatEnergyW = vec3_splat(pbrCcAmount * (FssCC + FmsCC));
+   }
    return (Fss + Fms) * SO;
 }
 
@@ -295,6 +317,28 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
       const float gNdotLSpecRaw = dot(wNg, lSpec);
       const float gFadeSpec = transmission > 0.0 || alpha < 1.0 ? 1.0 : saturate(gNdotLSpecRaw * 20.0);
       const vec3 spec = msComp * gFadeSpec * D * F * G * light * NdotLSpec * step(0.0, NdotLSpecRaw);
+      // Dielectric clearcoat lobe on the same surface geometry: a second GGX evaluation at the coat roughness,
+      // F0 fixed at 0.04. The base layer is attenuated by the coat Fresnel (the light transmits through the coat),
+      // keeping the sum energy conserving instead of adding the lobe on top. Multiscatter compensation is negligible
+      // at this reflectance and the coat is not tinted. The lobe is not widened by the specular AA variance: the coat
+      // surface is smooth even where the printed substrate underneath is detailed.
+      vec3 baseAtten = vec3_splat(1.0);
+      vec3 coatSpec = vec3_splat(0.0);
+      BRANCH if (pbrCcAmount > 0.0)
+      {
+         const float accA = pbrCcRoughness * pbrCcRoughness;
+         const float accA2 = accA * accA;
+         const float ccWiden = accA2 + 0.25 * sinAlpha * (3.0 * accA + sinAlpha) / (VdotH + 0.001);
+         const float ccSphereEnergy = accA2 / max(ccWiden, 1e-6);
+         const float ccDenom = NdotH * NdotH * (accA2 - 1.0) + 1.0;
+         const float Dcc = ccSphereEnergy * accA2 / (PI * ccDenom * ccDenom);
+         const float Fcc = 0.04 + 0.96 * pow(1.0 - VdotH, 5.0);
+         const float gvc = NdotLSpec * sqrt(NdotV * NdotV * (1.0 - accA2) + accA2);
+         const float glc = NdotV * sqrt(NdotLSpec * NdotLSpec * (1.0 - accA2) + accA2);
+         const float Gcc = 0.5 / max(gvc + glc, 1e-6);
+         coatSpec = vec3_splat(pbrCcAmount) * gFadeSpec * Dcc * vec3_splat(Fcc) * Gcc * light * NdotLSpec * step(0.0, NdotLSpecRaw);
+         baseAtten = vec3_splat(1.0 - pbrCcAmount * Fcc);
+      }
       // Thin surface translucency: the transmitted fraction of the light arriving on the far side leaves this side
       // diffusely, filtered by the surface colour (printed ink: dark ink passes little, white flood glows). Light ink
       // scatters wider through a wrapped lobe. Clear plastics additionally show a view-dependent transmission cone
@@ -307,8 +351,8 @@ vec3 pbr_direct_light(const vec3 wN, const vec3 wNg, const vec3 wV, const vec3 w
          const float lobe = pow(saturate(dot(wV, l2)), exp2(mix(12.0, 2.0, roughness)));
          transmitted = transmission * saturate((wrap - NdotLraw) / (1.0 + wrap) + lobe * (1.0 - roughness));
       }
-      acc += gFade * (diffuse * ((vec3_splat(1.0) - FDiffuse) * NdotL + transmitted) * (1.0 / PI)) * light;
-      specOut += spec;
+      acc += baseAtten * gFade * (diffuse * ((vec3_splat(1.0) - FDiffuse) * NdotL + transmitted) * (1.0 / PI)) * light;
+      specOut += baseAtten * spec + coatSpec;
    }
    return acc;
 }
@@ -417,10 +461,13 @@ void main() {
    // Indirect specular weight and envmap radiance
    vec3 envSpec;
    vec3 specEnergyW = vec3_splat(0.0);
+   vec3 coatW = vec3_splat(0.0);
+   vec3 coatEnvSpec = vec3_splat(0.0);
+   vec3 coatEnergyW = vec3_splat(0.0);
    #ifdef STEREO
-      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, v_eye, envSpec, specEnergyW);
+      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, v_eye, envSpec, specEnergyW, coatW, coatEnvSpec, coatEnergyW);
    #else
-      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, envSpec, specEnergyW);
+      const vec3 W = pbr_specular_weight(N, V, F0, roughness, occlusion, envSpec, specEnergyW, coatW, coatEnvSpec, coatEnergyW);
    #endif
    vec3 color = vec3_splat(0.0);
    vec3 spec = vec3_splat(0.0);
@@ -441,23 +488,28 @@ void main() {
       // lobe growing with roughness. The geometric normal sets the horizon plane.
       const vec3 wR = mul(vec4(reflect(-V, N), 0.0), mView).xyz;
       const vec2 ballEnv = get_ball_env_occlusion(v_tablePos, wNg, wR, roughness * (PI * 0.25));
+      // Energy conserving coat layering: the base layer only receives the energy the coat does not reflect
+      const vec3 coatAtten = saturate(vec3_splat(1.0) - coatEnergyW);
       #ifdef STEREO
-         color += maskIBLDiff * pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG) * ballEnv.x;
+         color += maskIBLDiff * coatAtten * pbr_indirect_diffuse(N, diffuse, kd, occlusion, v_eye PBR_BENT_ARG) * ballEnv.x;
       #else
-         color += maskIBLDiff * pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
+         color += maskIBLDiff * coatAtten * pbr_indirect_diffuse(N, diffuse, kd, occlusion PBR_BENT_ARG) * ballEnv.x;
       #endif
       // Opaque parts: when the HiZ reflection chain is active, the indirect specular is deferred to its resolve,
       // which evaluates the same split sum weighting against the chained radiance (local reflections, with the
       // environment as the final fallback). Transparent parts are not in the chain (no depth prepass coverage)
       // and keep their in-shader environment specular.
-      indirectSpecW = maskIBLSpec * W * ballEnv.y;
+      indirectSpecW = maskIBLSpec * W * coatAtten * ballEnv.y;
       #ifdef TRANSPARENT
-         spec = maskIBLSpec * W * envSpec * ballEnv.y;
+         spec = maskIBLSpec * W * coatAtten * envSpec * ballEnv.y;
       #else
          if (fenvEmissionScale_TexWidth.z == 0.0)
-            spec = maskIBLSpec * W * envSpec * ballEnv.y;
+            spec = maskIBLSpec * W * coatAtten * envSpec * ballEnv.y;
       #endif
 
+      // The clearcoat environment reflection is always evaluated in-shader: the reflection chain resolve only
+      // re-evaluates the base layer (documented approximation: the coat does not reflect local scene geometry).
+      spec += maskIBLSpec * coatW * coatEnvSpec * ballEnv.y;
       // Forward+ clustered direct lighting (world space: the light grid is built over the table XY plane)
       BRANCH if (pbrLightGrid2.y > 0.0)
       {
