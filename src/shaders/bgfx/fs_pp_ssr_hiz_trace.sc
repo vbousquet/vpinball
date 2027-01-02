@@ -229,6 +229,30 @@ void main()
    const bool hitInside = all(greaterThanEqual(hit.xy, vec2(0.0, 0.0))) && all(lessThanEqual(hit.xy, vec2(1.0, 1.0)));
    if (hit.w > 0.0 || hitInside) // Converged, or budget exhausted inside the screen: evaluate the proximity
    {
+      // Bisection refinement of the crossing position: the cell crossing march converges within the
+      // final mip 0 cell, leaving up to a pixel of positional uncertainty along the ray. Where the
+      // depth surface curves fast (the limb annulus of curved reflectees, typ. the balls), one pixel
+      // of uv error projects to a large depth residual and genuine hits fail the thickness validation
+      // below, punching holes inside the silhouettes of reflected objects. A few self correcting
+      // bisection steps at full resolution tighten the crossing for every ray: each step moves along
+      // the ray toward the surface side the depth comparison reports, with a halving step, so even an
+      // initially misplaced position walks back to the crossing instead of diverging. The step length
+      // starts at one full resolution pixel of ray travel and the direction sign follows the ray depth
+      // ordering (larger z is farther from the camera in the depth buffer units the march uses).
+      {
+         const vec3 dirUvz = uvz1 - uvz0;
+         const float xyLen = max(length(dirUvz.xy), 1e-5);
+         vec3 stepv = dirUvz * ((1.0 / u_ssrHizScreen.y) / xyLen);
+         vec3 pos = hit.xyz;
+         UNROLL for (int refI = 0; refI < 5; refI++)
+         {
+            stepv *= 0.5;
+            const float surfZ = texStereoNoLod(tex_depth, saturate(pos.xy)).x;
+            pos += (pos.z > surfZ) ? -stepv : stepv;
+         }
+         hit.xy = pos.xy;
+         hit.z = pos.z;
+      }
       // Iteration overflow acceptance: a ray exhausting its budget while racing nearly parallel to a
       // surface ends close to it, and the content there is approximately the correct reflection (at
       // the tangent limit the reflected content is the skimmed surface itself, further along). The
@@ -242,8 +266,21 @@ void main()
       const vec3 rayHitV = ssrDepthToViewPos(hit.xy, hit.z SSR_EYE_ARG);
       const float rayLen = length(rayHitV - posV);
       const float depthDelta = abs(rayHitV.z - surfaceV.z);
-      const float thickTol = u_ssrHizParams.y + rayLen * 0.05;
-      const float thickW = 1.0 - smoothstep(0.25 * thickTol, thickTol, depthDelta);
+      // Slope aware tolerance: the depth residual of a true hit scales with the screen space slope of
+      // the depth surface times the residual uv error, so a flat tolerance misreads exactly the near
+      // tangent convergences of curved reflectees. The view space depth gradient of the hit neighborhood
+      // measures that ill conditioning: one pixel of residual uv error allows one gradient worth of
+      // extra depth gap, capped to keep thin geometry (typ. plastics) rejecting true see through misses
+      const float zx1 = texStereoNoLod(tex_depth, hit.xy + vec2(w_h_height.x, 0.0)).x;
+      const float zy1 = texStereoNoLod(tex_depth, hit.xy + vec2(0.0, w_h_height.y)).x;
+      const float gradZview = max(abs(ssrDepthToViewPos(hit.xy + vec2(w_h_height.x, 0.0), zx1 SSR_EYE_ARG).z - surfaceV.z),
+                                  abs(ssrDepthToViewPos(hit.xy + vec2(0.0, w_h_height.y), zy1 SSR_EYE_ARG).z - surfaceV.z));
+      const float thickTolBase = u_ssrHizParams.y + rayLen * 0.05;
+      const float thickTol = thickTolBase + min(gradZview, 3.0 * thickTolBase);
+      // Wide acceptance ramp: the transition from hit to fallback must spread over several pixels to
+      // read as a gradient instead of a contour line (a narrow continuous window is perceptually almost
+      // as sharp as a binary test, drawing the quality isoline as a brightness crease)
+      const float thickW = 1.0 - smoothstep(0.5 * thickTol, 2.0 * thickTol, depthDelta);
       // Screen edge fade: hit content near the screen edges is partial and unreliable
       const vec2 edgeDist = min(hit.xy, 1.0 - hit.xy);
       const float edgeW = saturate(min(edgeDist.x, edgeDist.y) * 20.0);
