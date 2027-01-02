@@ -160,11 +160,15 @@ vec3 ballLightLoop(const vec3 pos, vec3 N, vec3 V, vec3 diffuse, vec3 glossy, co
 
 // PBR shading (step 10 of the renderer evolution plan): the ball joins the coherent lighting model of the
 // scene parts. A pinball is polished chrome steel: metallic, its color tinting the reflection (matching the
-// legacy reflection multiplied by the ball color), at a fixed compatibility roughness reproducing the legacy
-// Blinn-Phong power of 512. Lighting shares the Forward+ clustered light grid, the GGX evaluation with the
+// legacy reflection multiplied by the ball color). The roughness is the one of a mirror polished ball bearing
+// (the depth prepass reflection attributes of the ball use the same value): the earlier 0.25 matched the peak
+// of the legacy Blinn-Phong power of 512 by the usual exponent equivalence, but the GGX tails spread far more
+// energy out of the peak than Blinn does, so the highlight read as brushed metal instead of the tight intense
+// bulb image a mirror ball shows.
+// Lighting shares the Forward+ clustered light grid, the GGX evaluation with the
 // emitter-radius representative point of the scene parts, and the split-sum multiscatter composition weighting
 // the reflection radiance. The legacy light array path below is the fallback when the PBR pipeline is off.
-#define BALL_ROUGHNESS 0.25
+#define BALL_ROUGHNESS 0.05
 #define BALL_METALLIC 1.0
 
 vec4 ball_light_texel(const int idx)
@@ -456,10 +460,12 @@ void main()
     {
        // Coherent PBR shading: chrome steel, the ball color tinting the reflection (the compatibility mapping
        // of the legacy reflection multiplied by the ball color). Scratches in the decal alpha widen the lobe
-       // instead of the legacy flat reflection reduction.
+       // instead of the legacy flat reflection reduction: the decal is the scratch marks themselves (additive,
+       // alpha weighted), so their luminance is the scratch intensity — bright marks roughen, clean chrome
+       // keeps the mirror base roughness.
        float roughness = BALL_ROUGHNESS;
        #ifndef DECAL
-          const float scratch = 1.0 - (decalColor.x + decalColor.y + decalColor.z) * (1.0 / 3.0);
+          const float scratch = (decalColor.x + decalColor.y + decalColor.z) * (1.0 / 3.0);
           roughness = clamp(roughness + 0.5 * scratch, 0.045, 1.0);
        #endif
        const vec3 baseColor = cBase_Alpha.rgb;
