@@ -1837,7 +1837,7 @@ void Renderer::BuildPBRLightList()
    const int shadowBallCount = CollectVisibleShadowBalls(shadowBalls, maxShadowBalls);
    LightEntry entries[maxLights];
    int lightCount = 0;
-   vector<uint8_t> counts(cellCount, 0);
+   vector<uint16_t> counts(cellCount, 0);
    for (IEditable* const part : m_table->GetParts())
    {
       if (part->GetItemType() != eItemLight)
@@ -1894,7 +1894,9 @@ void Renderer::BuildPBRLightList()
    for (int cell = 0; cell < cellCount; cell++)
    {
       const int start = indexCount;
-      const int count = min(static_cast<int>(counts[cell]), maxPerCell);
+      // Clamp to the index list remaining capacity: an advertised entry the writer can not
+      // store would read back as index 0 (unwritten slot, or out of bounds texel fetch)
+      const int count = min(min(static_cast<int>(counts[cell]), maxPerCell), max(0, maxIndices - indexCount));
       indexCount += count;
       float* const cellTexel = texData.data() + (gridBase + cell) * 4;
       cellTexel[0] = (float)start;
