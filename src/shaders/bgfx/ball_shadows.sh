@@ -51,11 +51,22 @@ float cap_cosine_occlusion(const float theta, const float phi)
 }
 
 // Analytic occlusion of the environment by the balls: x = diffuse visibility (exact horizon-clipped
-// cosine-weighted cap occlusion, exact for a uniform environment), y = specular visibility (smoothstep
-// cone-cone test against the reflection direction, widened by the roughness lobe angle).
+// cosine-weighted cap occlusion), y = specular visibility (smoothstep cone-cone test against the
+// reflection direction, widened by the roughness lobe angle).
 // wN must be the geometric shading-frame normal in playfield space, wR the world reflection direction.
+//
+// The raw cap occlusion is exact only for a perfectly absorbing ball in a uniform environment, and the
+// balls are the opposite of that: chrome mirrors. A perfect mirror ball inside a uniform environment is
+// indistinguishable from the environment itself in every direction (it reflects radiance L back wherever
+// it intercepts radiance L), so the correct net occlusion of the idealized case is zero, not the cap
+// value. Real tables deviate from the ideal on two counts, both partial: the ball absorbance is small
+// but not null, and the environment is not uniform, but even then the intercepted directions look back
+// toward the playfield and the lower walls, usually the dimmer parts of the environment. The effective
+// occlusion is therefore a small fraction of the geometric cap occlusion, not the full black-hole value
+// which visibly punches large dark halos on the walls behind every ball.
 vec2 get_ball_env_occlusion(const vec3 wPos, const vec3 wN, const vec3 wR, const float lobeAngle)
 {
+	const float kBallEnvAbsorption = 0.25; // scaling of the idealized occlusion: 0 would be the perfect mirror in a uniform environment, 1 the perfect absorber
 	float diffuseVis = 1.0;
 	float specularVis = 1.0;
 	for (int i = 0; i < NUM_BALLS; i++)
@@ -71,9 +82,9 @@ vec2 get_ball_env_occlusion(const vec3 wPos, const vec3 wN, const vec3 wR, const
 			const float d = sqrt(d2);
 			const float theta = asin(saturate(ball_r / d));
 			const float phi = acos(clamp(dot(wN, toBall) / d, -1.0, 1.0));
-			diffuseVis *= 1.0 - saturate(cap_cosine_occlusion(theta, phi) * (1.0 / PI));
+			diffuseVis *= 1.0 - kBallEnvAbsorption * saturate(cap_cosine_occlusion(theta, phi) * (1.0 / PI));
 			const float ang = acos(clamp(dot(wR, toBall) / d, -1.0, 1.0));
-			specularVis *= smoothstep(theta, theta + max(lobeAngle, 1e-3), ang);
+			specularVis *= mix(1.0, smoothstep(theta, theta + max(lobeAngle, 1e-3), ang), kBallEnvAbsorption);
 		}
 	}
 	return vec2(diffuseVis, specularVis);
