@@ -43,7 +43,7 @@ Implement the clean portion of the depth-prepass PBR prototype:
   - Transparent PBR parts use premultiplied output and `ONE/INVSRC_ALPHA` blending.
   - PBR materials are always rendered dynamically because their lighting state cannot be frozen in the static prepass.
   - PBR lights do not draw a legacy insert/halo surface; they feed the Forward+ light list.
-  - The Forward+ list is CPU-packed per frame into a 256×32 RGBA32F texture: up to 256 lights over an adaptive world-space XY grid of up to 32×16 cells and 16 lights per cell. Each light uses three texels carrying position/range, radiance/bake index, and spherical emitter radius. Light color, animated intensity, fading state, incandescent tint, height, falloff, and emitter radius are evaluated per frame.
+  - The Forward+ list is CPU-packed per frame into a 256×64 RGBA32F texture: up to 256 lights over an adaptive world-space XY grid of up to 32×32 cells and 16 lights per cell. Each light uses three texels carrying position/range, radiance/bake index, and spherical emitter radius. Light color, animated intensity, fading state, incandescent tint, height, falloff, and emitter radius are evaluated per frame.
   - Direct attenuation is windowed inverse-square with a smooth cutoff at the authored falloff range. Direct specular treats PBR lights as spherical emitters using Karis/UE-style representative-point evaluation and spherical-area energy normalization rather than collapsing them to point highlights; diffuse transmission/absorption keeps the center-light approximation.
 
 - **Converted assets**

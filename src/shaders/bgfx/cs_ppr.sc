@@ -19,7 +19,7 @@
 // - SCATTER2: project again, write the source pixel payload where the competition was won
 // - FILL: dilate the payload into small holes (magnification of the mirror warp leaves 1-2px holes)
 //
-// u_pprRegion = xy: region size (half resolution), zw: full resolution size (depth prepass)
+// u_pprRegion = xy: region size (full resolution: the entry tables and the scatter grid share the depth prepass resolution), zw: full resolution size (depth prepass)
 // u_pprGeom = xy: table width/height (world units), z: plane self exclusion distance, w: eye count
 
 #include "bgfx_compute.sh"
