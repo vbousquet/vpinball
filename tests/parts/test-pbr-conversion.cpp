@@ -82,7 +82,17 @@ static void CheckThinSurfaceTransmissionMaterials(const PinTable *table, const c
    {
       CAPTURE(file);
       CAPTURE(mat->m_name);
-      if (mat->m_name.rfind("Plastic", 0) == 0)
+      if (mat->m_name == "Plastic Glossy"s)
+      {
+         foundPlastic = true;
+         CHECK(mat->m_type == Material::MaterialType::PBR);
+         CHECK(mat->m_fMetallic == doctest::Approx(0.f));
+         // Opaque dielectric plastic by design: no thin-surface transmission, the reflectiveness
+         // of the legacy metal parameter being carried by the clearcoat lobe instead
+         CHECK(mat->m_fWrapLighting == doctest::Approx(0.f));
+         CHECK(mat->m_fClearcoat >= 0.5f);
+      }
+      else if (mat->m_name.rfind("Plastic", 0) == 0)
       {
          foundPlastic = true;
          CHECK(mat->m_type == Material::MaterialType::PBR);
