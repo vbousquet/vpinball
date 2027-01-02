@@ -58,15 +58,18 @@ float cap_cosine_occlusion(const float theta, const float phi)
 // The raw cap occlusion is exact only for a perfectly absorbing ball in a uniform environment, and the
 // balls are the opposite of that: chrome mirrors. A perfect mirror ball inside a uniform environment is
 // indistinguishable from the environment itself in every direction (it reflects radiance L back wherever
-// it intercepts radiance L), so the correct net occlusion of the idealized case is zero, not the cap
-// value. Real tables deviate from the ideal on two counts, both partial: the ball absorbance is small
-// but not null, and the environment is not uniform, but even then the intercepted directions look back
-// toward the playfield and the lower walls, usually the dimmer parts of the environment. The effective
-// occlusion is therefore a small fraction of the geometric cap occlusion, not the full black-hole value
-// which visibly punches large dark halos on the walls behind every ball.
+// it intercepts radiance L), so when the re-scattered energy escapes freely the correct net occlusion
+// tends to zero, not the cap value. But the energy does not escape freely close to the ball: the light
+// the ball reflects toward a nearby surface is largely recaptured into mutual ball-surface ping-pong,
+// where every bounce on the surface absorbs its diffuse fraction, and almost nothing comes back out of
+// the crevice near the contact point. The effective absorption is therefore distance dependent: full
+// black-hole occlusion at contact, vanishing in the far field. The squared sine of the angular radius,
+// (r/d)^2, is the proxy: it is the solid-angle measure of the mutual visibility driving the recapture,
+// it reaches 1 exactly at contact, and it falls off fast enough that walls a couple of diameters away
+// only keep the faint residual of the non-uniform environment (the intercepted directions look back
+// toward the playfield and the lower walls, usually the dimmer parts).
 vec2 get_ball_env_occlusion(const vec3 wPos, const vec3 wN, const vec3 wR, const float lobeAngle)
 {
-	const float kBallEnvAbsorption = 0.25; // scaling of the idealized occlusion: 0 would be the perfect mirror in a uniform environment, 1 the perfect absorber
 	float diffuseVis = 1.0;
 	float specularVis = 1.0;
 	for (int i = 0; i < NUM_BALLS; i++)
@@ -79,12 +82,13 @@ vec2 get_ball_env_occlusion(const vec3 wPos, const vec3 wN, const vec3 wR, const
 		const float r2 = ball_r * ball_r;
 		BRANCH if (d2 < r2 * 10000.0) // angular radius above ~0.01 rad, else occlusion is negligible
 		{
+			const float absorb = saturate(r2 / d2); // interreflection recapture: 1 at contact, fading with squared distance
 			const float d = sqrt(d2);
 			const float theta = asin(saturate(ball_r / d));
 			const float phi = acos(clamp(dot(wN, toBall) / d, -1.0, 1.0));
-			diffuseVis *= 1.0 - kBallEnvAbsorption * saturate(cap_cosine_occlusion(theta, phi) * (1.0 / PI));
+			diffuseVis *= 1.0 - absorb * saturate(cap_cosine_occlusion(theta, phi) * (1.0 / PI));
 			const float ang = acos(clamp(dot(wR, toBall) / d, -1.0, 1.0));
-			specularVis *= mix(1.0, smoothstep(theta, theta + max(lobeAngle, 1e-3), ang), kBallEnvAbsorption);
+			specularVis *= mix(1.0, smoothstep(theta, theta + max(lobeAngle, 1e-3), ang), absorb);
 		}
 	}
 	return vec2(diffuseVis, specularVis);
