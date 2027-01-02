@@ -147,16 +147,26 @@ bool FrontendUI::BuildAncillaryUI(const VPXWindowId window, const float width, c
    UpdateTheme();
    ThemeOutput &output = GetThemeOutput(display, width / std::max(1.f, height));
    // Only claim the output when something shows on it (a non media element, or visual media of the selected table):
-   // otherwise the window would be shown black, and later renderers (e.g. plugins) never tried
+   // otherwise the window would be shown black, and later renderers (e.g. plugins) never tried. Elements hidden by
+   // the attract mode or by their navigation triggers show nothing either (see DrawThemedLayout/DrawMediaElement)
    const TableCatalog::Entry *const selected = GetSelected();
-   const bool hasContent = std::ranges::any_of(output.layout.elements,
-      [this, selected](const FrontendTheme::Element &element)
+   bool hasContent = false;
+   for (size_t i = 0; i < output.layout.elements.size() && !hasContent; i++)
+   {
+      const FrontendTheme::Element &element = output.layout.elements[i];
+      if (m_jukeboxActive && !element.showInAttract)
+         continue;
+      if (element.type != FrontendTheme::Element::Type::Media)
+         hasContent = true;
+      else if (i < output.elementVisible.size() && !output.elementVisible[i])
+         continue;
+      else
       {
-         if (element.type != FrontendTheme::Element::Type::Media)
-            return true;
          const std::filesystem::path path = ResolveMediaPath(element.media, selected, m_themeFolder);
-         return !path.empty() && !TableCatalog::IsAudioFile(path);
-      });
+         hasContent
+            = !path.empty() && !TableCatalog::IsAudioFile(path) && !(element.media.themeFile && HideJukeboxOverlays() && lowerCase(PathToUTF8(path.stem())).find("overlay") != string::npos);
+      }
+   }
    if (!hasContent)
       return false;
 

@@ -2646,18 +2646,19 @@ void Renderer::RenderAncillaryWindow(VPXWindowId window, const VPX::RenderOutput
    if (output.GetMode() == VPX::RenderOutput::OM_WINDOW)
    {
       VPX::Window* const wnd = output.GetWindow();
-      // Drop the pass when nothing is rendered (avoids a useless clear), except:
+      // Drop the pass when nothing is rendered (avoids a useless clear), and hide the window: left shown,
+      // an output no renderer claims would linger as an empty black box over the other displays. Except:
       // - on the first frame without content after content was rendered: the clear must be presented once,
       //   or the swapchain would keep its last presented frame as a stale image (this also covers session
-      //   switches, the rendered state carrying over in-place transitions). Only when the window is showing:
-      //   presenting to a hidden window is useless, it can not hold a visible stale image (hidden windows
-      //   with content are only produced by VR desktop mode switches, which do not render here), and the
-      //   kept frame must not trigger showing the window (see below) when no content is rendered
+      //   switches, the rendered state carrying over in-place transitions), the window being hidden on the
+      //   following frame instead
       // - once after adjusting, to remove the highlight frame
       const bool mustClear = wasRendered && wnd != nullptr && wnd->IsVisible();
       if (!rendered && !isAdjusted && !wasAdjusted && !mustClear)
       {
          m_renderDevice->GetCurrentPass()->ClearCommands();
+         if (wnd != nullptr && wnd->IsVisible())
+            wnd->Show(false);
       }
       else
       {
