@@ -355,28 +355,40 @@ void PrepareBakeData(std::shared_ptr<BakeRuntime::PreparedData> prepared, std::s
       for (size_t spanIndex = 0; spanIndex < scene.parts.size(); spanIndex++)
       {
          const auto triIt = spanTriangles.find(static_cast<uint32_t>(spanIndex));
-         if (triIt == spanTriangles.end())
-            continue;
          const BakeScene::PartSpan &span = scene.parts[spanIndex];
+         // Spans partially outside the playfield volume still own the excluded faces in the render
+         // mesh: they must be drawn (unbaked: no occlusion, bent normal or baked direct shadows),
+         // not dropped. A negative bake UV marks them, constant across the triangle since the volume
+         // filter selects whole triangles, so the interpolation keeps the exact sentinel.
+         if (triIt == spanTriangles.end() && span.unbakedIndices.empty())
+            continue;
          BakeRuntime::PreparedData::SpanCopy copy;
          copy.stableKey = span.stableKey;
          copy.ordinal = span.submeshOrdinal;
          std::unordered_map<uint32_t, uint32_t> remap;
-         for (const uint32_t tri : triIt->second)
-         {
+         if (triIt != spanTriangles.end())
+            for (const uint32_t tri : triIt->second)
+            {
+               for (int c = 0; c < 3; c++)
+               {
+                  const uint32_t globalVertex = prepared->uv.indices[static_cast<size_t>(tri) * 3 + c];
+                  const auto [remapIt, inserted] = remap.try_emplace(globalVertex, static_cast<uint32_t>(copy.verts.size()));
+                  if (inserted)
+                  {
+                     const BakeUvVertex &bv = prepared->uv.vertices[globalVertex];
+                     const Vertex3D_NoTex2 &rv = scene.renderVertices[bv.sourceVertex];
+                     copy.verts.push_back({ rv.x, rv.y, rv.z, rv.nx, rv.ny, rv.nz, rv.tu, rv.tv, bv.u * invWidth, bv.v * invHeight });
+                  }
+                  copy.indices.push_back(remapIt->second);
+               }
+            }
+         for (size_t i = 0; i + 2 < span.unbakedIndices.size(); i += 3)
             for (int c = 0; c < 3; c++)
             {
-               const uint32_t globalVertex = prepared->uv.indices[static_cast<size_t>(tri) * 3 + c];
-               const auto [remapIt, inserted] = remap.try_emplace(globalVertex, static_cast<uint32_t>(copy.verts.size()));
-               if (inserted)
-               {
-                  const BakeUvVertex &bv = prepared->uv.vertices[globalVertex];
-                  const Vertex3D_NoTex2 &rv = scene.renderVertices[bv.sourceVertex];
-                  copy.verts.push_back({ rv.x, rv.y, rv.z, rv.nx, rv.ny, rv.nz, rv.tu, rv.tv, bv.u * invWidth, bv.v * invHeight });
-               }
-               copy.indices.push_back(remapIt->second);
+               const Vertex3D_NoTex2 &rv = scene.renderVertices[span.unbakedIndices[i + c]];
+               copy.verts.push_back({ rv.x, rv.y, rv.z, rv.nx, rv.ny, rv.nz, rv.tu, rv.tv, -1.f, -1.f });
+               copy.indices.push_back(static_cast<uint32_t>(copy.verts.size()) - 1);
             }
-         }
          prepared->spanCopies.push_back(std::move(copy));
       }
    }

@@ -593,6 +593,7 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
    {
       const uint32_t newSpanIndex = static_cast<uint32_t>(filteredParts.size());
       const uint32_t firstNewIndex = static_cast<uint32_t>(filteredIndices.size());
+      vector<uint32_t> unbakedIndices;
       for (uint32_t index = span.firstIndex; index < span.firstIndex + span.indexCount; index += 3)
       {
          const Vertex3D_NoTex2 &v0 = scene->vertices[scene->indices[index]];
@@ -602,7 +603,12 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
          const float cy = (v0.y + v1.y + v2.y) / 3.f;
          const float cz = (v0.z + v1.z + v2.z) / 3.f;
          if (cx < volumeMinX || cx > volumeMaxX || cy < volumeMinY || cy > volumeMaxY || cz < volumeMinZ || cz > volumeMaxZ)
+         {
+            unbakedIndices.push_back(scene->indices[index]);
+            unbakedIndices.push_back(scene->indices[index + 1]);
+            unbakedIndices.push_back(scene->indices[index + 2]);
             continue;
+         }
          filteredIndices.push_back(scene->indices[index]);
          filteredIndices.push_back(scene->indices[index + 1]);
          filteredIndices.push_back(scene->indices[index + 2]);
@@ -618,6 +624,7 @@ std::unique_ptr<BakeScene> BakeScene::Extract(PinTable *table)
       BakeScene::PartSpan copy = span;
       copy.firstIndex = firstNewIndex;
       copy.indexCount = newIndexCount;
+      copy.unbakedIndices = std::move(unbakedIndices);
       filteredParts.push_back(copy);
       const size_t triangles = newIndexCount / 3;
       if (span.receiver)

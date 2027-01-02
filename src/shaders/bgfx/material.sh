@@ -220,8 +220,10 @@ vec3 lightLoop(const vec3 pos, vec3 N, const vec3 V, vec3 diffuse, vec3 glossy, 
    float envVisibility = 1.0;
 #ifdef BAKE_UV
    // Baked environment occlusion/bent normal, sampled directly in the bake atlas through the
-   // receiver's own bake UVs (texel data is valid by construction for bake-aware meshes).
-   BRANCH if (u_bakeParams.w != 0.0)
+   // receiver's own bake UVs. Faces of a baked part left out of the bake (outside the playfield
+   // volume) carry a negative sentinel bake UV: they render without bake data, with unit visibility
+   // and the unbent shading normal, instead of sampling an unrelated atlas texel.
+   BRANCH if (u_bakeParams.w != 0.0 && bakeUv.x >= 0.0)
    {
       const vec4 bakeData = texNoLod(tex_bake_atlas, bakeUv);
       envVisibility = bakeData.a;

@@ -44,6 +44,11 @@ struct BakeScene
       uint32_t vertexCount = 0;
       uint32_t firstIndex = 0;
       uint32_t indexCount = 0;
+      // Scene vertex indices of the span's triangles excluded from the bake by the playfield volume
+      // filter (3 per triangle). They are not receivers, but they are still part of the render mesh:
+      // the bake-aware render copies append them with a sentinel bake UV so they render unbaked
+      // (no occlusion, no bent normal, no baked direct shadows) instead of being dropped.
+      vector<uint32_t> unbakedIndices;
    };
 
    struct LightEntry

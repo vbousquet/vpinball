@@ -399,9 +399,11 @@ void main() {
    const float transmission = pbrTransmission * orm.w;
    #ifdef BAKE_UV
       // Baked environment occlusion and bent normal of the receiver. Transparent receivers are baked like
-      // any other part; valid receiver texels are guaranteed in the bake variants.
+      // any other part. Faces of a baked part left out of the bake (outside the playfield volume) carry a
+      // negative sentinel bake UV: they render without any bake data, with a zero bent weight and unit
+      // occlusion, instead of sampling an unrelated atlas texel.
       vec3 bentW = vec3_splat(0.0);
-      BRANCH if (u_bakeParams.w != 0.0)
+      BRANCH if (u_bakeParams.w != 0.0 && v_bakeUV.x >= 0.0)
       {
          const vec4 bakeData = texNoLod(tex_pbr_bake_atlas, v_bakeUV);
          occlusion *= bakeData.a;
@@ -524,7 +526,7 @@ void main() {
          vec4 bakeLightIds01 = vec4(0.0, 0.0, 0.0, 0.0);
          vec4 bakeLightIds11 = vec4(0.0, 0.0, 0.0, 0.0);
          #ifdef BAKE_UV
-            BRANCH if (u_bakeLightParams.y != 0.0)
+            BRANCH if (u_bakeLightParams.y != 0.0 && v_bakeUV.x >= 0.0)
                bake_direct_fetch_indices(v_bakeUV, u_bakeLightParams.zw, bakeLightWeight,
                   bakeLightC00, bakeLightC10, bakeLightC01, bakeLightC11,
                   bakeLightIds00, bakeLightIds10, bakeLightIds01, bakeLightIds11);

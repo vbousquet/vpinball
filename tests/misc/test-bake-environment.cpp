@@ -1529,12 +1529,43 @@ TEST_CASE("Bake scene extraction excludes parts outside the playfield volume")
       Primitive *const prim = makeQuadPrimitive(0.f, "FarSide");
       prim->m_d.m_vPosition.x = 100000.f;
    }
+   // Straddling: one triangle inside the table rect, one far beyond its side. The baked half keeps
+   // its bake data while the outside half must still render (unbaked) instead of being dropped.
+   {
+      Primitive *const prim = Primitive::COMCreate();
+      prim->Init(100.f, 100.f, false);
+      prim->SetName("Straddling");
+      prim->m_d.m_staticRendering = true;
+      prim->m_d.m_visible = true;
+      prim->m_d.m_vSize = Vertex3Ds(1.f, 1.f, 1.f);
+      prim->m_mesh.m_vertices.clear();
+      prim->m_mesh.m_indices.clear();
+      prim->m_mesh.m_vertices.push_back({ -5.f, -5.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 5.f, -5.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 5.f, 5.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
+      prim->m_mesh.m_vertices.push_back({ 100000.f, -5.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 100010.f, -5.f, 0.f, 0.f, 0.f, 1.f, 1.f, 0.f });
+      prim->m_mesh.m_vertices.push_back({ 100010.f, 5.f, 0.f, 0.f, 0.f, 1.f, 1.f, 1.f });
+      prim->m_mesh.m_indices.insert(prim->m_mesh.m_indices.end(), { 0, 1, 2, 3, 4, 5 });
+      table->AddPart(prim);
+   }
 
    const std::unique_ptr<BakeScene> scene = BakeScene::Extract(table);
    REQUIRE(scene != nullptr);
    CHECK(scene->stats.skippedOutsidePlayfieldCount == 2);
    CHECK(scene->stats.skippedRoomSpaceCount == 0);
-   // Only the two in-volume quads survive (2 triangles each)
-   CHECK(scene->indices.size() / 3 == 4);
+   // Only the in-volume triangles survive: the two in-volume quads (2 triangles each) plus the
+   // in-volume half of the straddling primitive
+   CHECK(scene->indices.size() / 3 == 5);
+   // The outside half is not a receiver but stays available for the unbaked render copy faces
+   size_t unbakedTriangles = 0;
+   size_t spansWithUnbaked = 0;
+   for (const BakeScene::PartSpan &span : scene->parts)
+   {
+      unbakedTriangles += span.unbakedIndices.size() / 3;
+      spansWithUnbaked += span.unbakedIndices.empty() ? 0 : 1;
+   }
+   CHECK(unbakedTriangles == 1);
+   CHECK(spansWithUnbaked == 1);
    table->Release();
 }
