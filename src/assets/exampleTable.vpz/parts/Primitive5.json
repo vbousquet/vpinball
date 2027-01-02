@@ -19,7 +19,7 @@
   "elasticity_falloff": 0.0,
   "alpha": 100.0,
   "hitEvent": true,
-  "image": "aluminum",
+  "image": "",
   "toy": true,
   "lightmap": "",
   "mesh_file": "",

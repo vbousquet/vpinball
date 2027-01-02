@@ -8,7 +8,7 @@
   "edge": 1.0,
   "edge_alpha": 1.0,
   "opacity": 1.0,
-  "base_color": 16777215,
+  "base_color": 13159114,
   "glossy_color": 0,
   "clearcoat_color": 16777215,
   "refraction_tint": 16777215,
@@ -20,5 +20,7 @@
   "metallic": 1.0,
   "occlusion": 1.0,
   "emission_color": 0,
-  "emission_intensity": 1.0
+  "emission_intensity": 1.0,
+  "clearcoat": 0.0,
+  "clearcoat_roughness": 0.1
 }

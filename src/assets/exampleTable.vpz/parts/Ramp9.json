@@ -88,7 +88,7 @@
     },
     {
       "center": {
-        "x": 805.5230102539063,
+        "x": 805.5230102539062,
         "y": 1251.28564453125
       },
       "ui_locked": false,
@@ -127,7 +127,7 @@
     },
     {
       "center": {
-        "x": 804.0274047851563,
+        "x": 804.0274047851562,
         "y": 1248.078857421875
       },
       "ui_locked": false,
@@ -148,7 +148,7 @@
   "image": "",
   "image_walls": true,
   "physics_material": "",
-  "material": "Metal0.8",
+  "material": "Steel",
   "overwrite_physics": true,
   "depth_bias": 0.0,
   "radius": 6.0,

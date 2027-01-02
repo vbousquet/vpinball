@@ -24,7 +24,7 @@
     {
       "center": {
         "x": 5.332179546356201,
-        "y": 746.1773071289063
+        "y": 746.1773071289062
       },
       "ui_locked": false,
       "ui_visible": true,
@@ -154,7 +154,7 @@
     {
       "center": {
         "x": 42.960655212402344,
-        "y": 734.3926391601563
+        "y": 734.3926391601562
       },
       "ui_locked": false,
       "ui_visible": true,
@@ -167,7 +167,7 @@
     {
       "center": {
         "x": 31.785608291625977,
-        "y": 724.4172973632813
+        "y": 724.4172973632812
       },
       "ui_locked": false,
       "ui_visible": true,
@@ -202,13 +202,13 @@
   "height_bottom": 55.0,
   "hitEvent": false,
   "height_top": 58.0,
-  "image": "aluminum",
+  "image": "",
   "is_bottom_solid": false,
   "physics_material": "",
   "overwrite_physics": true,
   "reflection_enabled": true,
   "side_material": "Metal",
-  "side_image": "metal3",
+  "side_image": "",
   "slingshot_animation": true,
   "slingshot_force": 80.0,
   "sling_shot_material": "",

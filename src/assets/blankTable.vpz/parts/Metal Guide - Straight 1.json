@@ -19,7 +19,7 @@
   "elasticity_falloff": 0.0,
   "alpha": 100.0,
   "hitEvent": true,
-  "image": "aluminum",
+  "image": "",
   "toy": true,
   "lightmap": "",
   "mesh_file": "",
@@ -53,7 +53,7 @@
   "visible": true,
   "use_mesh": true,
   "position": {
-    "x": 516.4182739257813,
+    "x": 516.4182739257812,
     "y": 1876.2950439453125,
     "z": 8.0,
     "w": 0.0

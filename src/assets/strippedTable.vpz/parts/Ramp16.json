@@ -44,7 +44,7 @@
   "image": "",
   "image_walls": false,
   "physics_material": "",
-  "material": "Metal0.8",
+  "material": "Steel",
   "overwrite_physics": true,
   "depth_bias": 0.0,
   "radius": 6.0,

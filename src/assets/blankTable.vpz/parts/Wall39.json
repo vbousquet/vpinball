@@ -49,7 +49,7 @@
     },
     {
       "center": {
-        "x": 26.768020629882813,
+        "x": 26.768020629882812,
         "y": 370.27655029296875
       },
       "ui_locked": false,
@@ -202,13 +202,13 @@
   "height_bottom": 55.0,
   "hitEvent": false,
   "height_top": 58.0,
-  "image": "aluminum",
+  "image": "",
   "is_bottom_solid": false,
   "physics_material": "",
   "overwrite_physics": true,
   "reflection_enabled": true,
-  "side_material": "Metal0.8",
-  "side_image": "metal3",
+  "side_material": "Steel",
+  "side_image": "",
   "slingshot_animation": true,
   "slingshot_force": 80.0,
   "sling_shot_material": "",

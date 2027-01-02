@@ -24,7 +24,7 @@
   "lightmap": "",
   "mesh_file": "",
   "physics_material": "",
-  "material": "Peg",
+  "material": "Plastic Glossy",
   "normal_map": "",
   "object_space_normal_map": false,
   "overwrite_physics": true,

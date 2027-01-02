@@ -24,7 +24,7 @@
   "lightmap": "",
   "mesh_file": "",
   "physics_material": "",
-  "material": "Peg",
+  "material": "Plastic Glossy",
   "normal_map": "",
   "object_space_normal_map": false,
   "overwrite_physics": true,
@@ -53,7 +53,7 @@
   "visible": true,
   "use_mesh": true,
   "position": {
-    "x": 739.2774047851563,
+    "x": 739.2774047851562,
     "y": 212.67555236816406,
     "z": 0.0,
     "w": 0.0

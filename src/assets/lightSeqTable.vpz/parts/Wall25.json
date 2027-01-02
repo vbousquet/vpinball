@@ -10,7 +10,7 @@
   "dragpoints": [
     {
       "center": {
-        "x": 230.94509887695313,
+        "x": 230.94509887695312,
         "y": 1604.2833251953125
       },
       "ui_locked": false,
@@ -23,7 +23,7 @@
     },
     {
       "center": {
-        "x": 236.78237915039063,
+        "x": 236.78237915039062,
         "y": 1617.9686279296875
       },
       "ui_locked": false,
@@ -36,7 +36,7 @@
     },
     {
       "center": {
-        "x": 238.60745239257813,
+        "x": 238.60745239257812,
         "y": 1617.28955078125
       },
       "ui_locked": false,
@@ -49,7 +49,7 @@
     },
     {
       "center": {
-        "x": 232.47769165039063,
+        "x": 232.47769165039062,
         "y": 1603.1279296875
       },
       "ui_locked": false,
@@ -77,7 +77,7 @@
   "physics_material": "",
   "overwrite_physics": true,
   "reflection_enabled": true,
-  "side_material": "Metal0.8",
+  "side_material": "Steel",
   "side_image": "",
   "slingshot_animation": true,
   "slingshot_force": 80.0,
@@ -85,7 +85,7 @@
   "slingshot_threshold": 0.0,
   "side_visible": true,
   "threshold": 1.0,
-  "top_material": "Metal0.8",
+  "top_material": "Steel",
   "visible": true,
   "friction": 0.0,
   "scatter": 0.0

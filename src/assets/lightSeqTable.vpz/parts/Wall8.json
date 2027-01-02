@@ -23,7 +23,7 @@
     },
     {
       "center": {
-        "x": 747.4209594726563,
+        "x": 747.4209594726562,
         "y": 1691.4986572265625
       },
       "ui_locked": false,
@@ -62,7 +62,7 @@
     },
     {
       "center": {
-        "x": 768.1900024414063,
+        "x": 768.1900024414062,
         "y": 1685.9337158203125
       },
       "ui_locked": false,
@@ -103,7 +103,7 @@
   "physics_material": "",
   "overwrite_physics": true,
   "reflection_enabled": true,
-  "side_material": "Metal0.8",
+  "side_material": "Steel",
   "side_image": "",
   "slingshot_animation": false,
   "slingshot_force": 80.0,
@@ -111,7 +111,7 @@
   "slingshot_threshold": 0.0,
   "side_visible": true,
   "threshold": 1.0,
-  "top_material": "Metal0.8",
+  "top_material": "Steel",
   "visible": true,
   "friction": 0.0,
   "scatter": 0.0

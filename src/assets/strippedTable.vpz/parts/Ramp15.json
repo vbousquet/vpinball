@@ -10,7 +10,7 @@
   "dragpoints": [
     {
       "center": {
-        "x": 970.7437133789063,
+        "x": 970.7437133789062,
         "y": 2158.155517578125
       },
       "ui_locked": false,
@@ -23,7 +23,7 @@
     },
     {
       "center": {
-        "x": 970.7437133789063,
+        "x": 970.7437133789062,
         "y": -30.0
       },
       "ui_locked": false,
@@ -44,7 +44,7 @@
   "image": "",
   "image_walls": false,
   "physics_material": "",
-  "material": "Metal0.8",
+  "material": "Steel",
   "overwrite_physics": true,
   "depth_bias": 0.0,
   "radius": 6.0,

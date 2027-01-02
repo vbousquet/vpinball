@@ -23,7 +23,7 @@
     },
     {
       "center": {
-        "x": 158.28775024414063,
+        "x": 158.28775024414062,
         "y": 1547.9278564453125
       },
       "ui_locked": false,
@@ -62,7 +62,7 @@
     },
     {
       "center": {
-        "x": 104.14907836914063,
+        "x": 104.14907836914062,
         "y": 1499.76611328125
       },
       "ui_locked": false,
@@ -80,7 +80,7 @@
   "height_bottom": 60.0,
   "hitEvent": false,
   "height_top": 60.0,
-  "image": "aluminum",
+  "image": "",
   "image_walls": true,
   "physics_material": "",
   "material": "Metal",
