@@ -501,7 +501,14 @@ void main() {
       // which evaluates the same split sum weighting against the chained radiance (local reflections, with the
       // environment as the final fallback). Transparent parts are not in the chain (no depth prepass coverage)
       // and keep their in-shader environment specular.
-      indirectSpecW = maskIBLSpec * W * coatAtten * ballEnv.y;
+      // The chained content includes the balls, so their occlusion of the mirror specular is already geometric:
+      // a reflection direction crossing a ball terminates on the ball surface and returns its shaded radiance.
+      // Applying the analytic ball occlusion to the chain weight would subtract the environment energy a second
+      // time at exactly the spot where the ball's own reflection replaces it, punching a dark blob around every
+      // reflected ball. The analytic specular occlusion therefore only remains on the paths the chain does not
+      // cover: the in-shader environment specular of transparents and chain-inactive pixels, and the clearcoat
+      // layer (which never evaluates local reflections).
+      indirectSpecW = maskIBLSpec * W * coatAtten;
       #ifdef TRANSPARENT
          spec = maskIBLSpec * W * coatAtten * envSpec * ballEnv.y;
       #else
